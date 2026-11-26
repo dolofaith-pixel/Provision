@@ -221,7 +221,7 @@ export const TimerTab: React.FC<TimerTabProps> = ({
             <PWAInstallButton />
           </div>
           <p className="text-[11px] text-[#787066] leading-relaxed">
-            Phím tắt điều khiển từ xa: ← / → đổi tranh · Space phát nhạc · F toàn màn hình · C bật/tắt đồng hồ · M mở bảng điều khiển.
+            Phím tắt điều khiển từ xa: ← / → đổi tranh · A chuyển Tranh/Hồ cá · Space phát nhạc · F toàn màn hình · C bật/tắt đồng hồ · M mở bảng điều khiển.
           </p>
         </div>
       </div>

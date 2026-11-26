@@ -70,7 +70,7 @@ export const ClockOverlay: React.FC<ClockOverlayProps> = ({ config, hasFrame }) 
     : POSITION_CLASSES[config.position];
 
   const scrimClass = config.scrim
-    ? 'bg-[#0C0B0A]/45 backdrop-blur-md px-6 py-4 rounded-2xl border border-[#F4EFE6]/12 shadow-2xl'
+    ? 'bg-[#0C0B0A]/62 px-6 py-4 rounded-2xl border border-[#F4EFE6]/14 shadow-2xl'
     : 'drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)]';
 
   if (config.style === 'analog') {
@@ -93,7 +93,7 @@ export const ClockOverlay: React.FC<ClockOverlayProps> = ({ config, hasFrame }) 
         <div
           className={`flex flex-col items-center gap-2.5 ${
             config.scrim
-              ? 'bg-[#0C0B0A]/45 backdrop-blur-md p-5 rounded-3xl border border-[#F4EFE6]/12 shadow-2xl'
+              ? 'bg-[#0C0B0A]/62 p-5 rounded-3xl border border-[#F4EFE6]/14 shadow-2xl'
               : ''
           }`}
         >

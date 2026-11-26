@@ -1,14 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
-import { Artwork, ClockConfig, DisplayConfig } from '../types';
+import {
+  AquariumConfig,
+  Artwork,
+  ClockConfig,
+  DisplayConfig,
+  DogConfig,
+  DogTrigger,
+  KoiPondConfig,
+  ProjectionMode,
+} from '../types';
 import { ClockOverlay } from './ClockOverlay';
+import { AquariumCanvas } from './AquariumCanvas';
+import { KoiPondCanvas } from './KoiPondCanvas';
 
 interface WallCanvasProps {
+  projectionMode: ProjectionMode;
   artwork: Artwork;
+  aquarium: AquariumConfig;
+  koi: KoiPondConfig;
+  dog: DogConfig;
+  dogTrigger: DogTrigger | null;
+  feedCounter: number;
   display: DisplayConfig;
   clock: ClockConfig;
   sleepFadeLevel: number; // 0 (no dim) to 10 (fully black)
+  drawerOpen: boolean;
   onCanvasTap: () => void;
+  onDogCatch: () => void;
 }
 
 function getBrightnessClass(val: number): string {
@@ -52,11 +71,19 @@ function getFadeOverlayClass(level: number): string {
 }
 
 export const WallCanvas: React.FC<WallCanvasProps> = ({
+  projectionMode,
   artwork,
+  aquarium,
+  koi,
+  dog,
+  dogTrigger,
+  feedCounter,
   display,
   clock,
   sleepFadeLevel,
+  drawerOpen,
   onCanvasTap,
+  onDogCatch,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -72,6 +99,7 @@ export const WallCanvas: React.FC<WallCanvasProps> = ({
   const fitClass = display.fitMode === 'contain' ? 'object-contain' : 'object-cover';
 
   const hasFrame = display.frame !== 'none';
+  const isWaterScene = projectionMode === 'aquarium' || projectionMode === 'koi';
 
   const outerWallBg =
     display.frame === 'oak' || display.frame === 'obsidian'
@@ -110,7 +138,11 @@ export const WallCanvas: React.FC<WallCanvasProps> = ({
 
   return (
     <div
-      onClick={onCanvasTap}
+      onClick={() => {
+        if (!isWaterScene || drawerOpen) {
+          onCanvasTap();
+        }
+      }}
       className={`relative h-dvh w-screen overflow-hidden select-none flex items-center justify-center transition-colors duration-700 ${outerWallBg} ${
         hasFrame ? 'p-4 sm:p-8 md:p-12 lg:p-14' : 'p-0'
       }`}
@@ -131,8 +163,27 @@ export const WallCanvas: React.FC<WallCanvasProps> = ({
       >
         <div className={`relative w-full h-full ${matWrapperClass}`}>
           <div className={innerArtContainerClass}>
-            {/* Artwork Image or Resilient Fallback */}
-            {!imgFailed ? (
+            {projectionMode === 'koi' ? (
+              <KoiPondCanvas
+                config={koi}
+                dog={dog}
+                dogTrigger={dogTrigger}
+                brightnessClass={brightnessClass}
+                feedCounter={feedCounter}
+                interactionEnabled={!drawerOpen}
+                onDogCatch={onDogCatch}
+              />
+            ) : projectionMode === 'aquarium' ? (
+              <AquariumCanvas
+                config={aquarium}
+                dog={dog}
+                dogTrigger={dogTrigger}
+                brightnessClass={brightnessClass}
+                feedCounter={feedCounter}
+                interactionEnabled={!drawerOpen}
+                onDogCatch={onDogCatch}
+              />
+            ) : !imgFailed ? (
               <img
                 key={artwork.id}
                 src={artwork.src}
@@ -158,22 +209,24 @@ export const WallCanvas: React.FC<WallCanvasProps> = ({
               </div>
             )}
 
-            {/* Subtle warm gallery light glaze (Warmth filter) */}
-            <div
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 bg-[#E59B43] mix-blend-soft-light transition-opacity duration-300 ${warmthClass}`}
-            />
+            {/* Subtle warm gallery light glaze (paintings only so water stays crystal clear) */}
+            {!isWaterScene && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 bg-[#E59B43] mix-blend-soft-light transition-opacity duration-300 ${warmthClass}`}
+              />
+            )}
 
-            {/* Woven linen canvas projection texture */}
-            {display.canvasTexture && (
+            {/* Woven linen canvas projection texture (only for paintings) */}
+            {display.canvasTexture && !isWaterScene && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 canvas-linen-texture"
               />
             )}
 
-            {/* Subtle museum edge vignette for depth */}
-            {display.gallerySpotlight && (
+            {/* Subtle museum edge vignette for depth (paintings only) */}
+            {display.gallerySpotlight && !isWaterScene && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_58%,rgba(10,9,8,0.42)_100%)]"

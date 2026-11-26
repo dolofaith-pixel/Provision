@@ -6,45 +6,55 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const isHmrDisabled = process.env.DISABLE_HMR === 'true';
+  const pwaManifest = {
+    id: '/',
+    name: 'Họa Bích — Tranh Máy Chiếu',
+    short_name: 'Họa Bích',
+    description:
+      'Biến máy chiếu thành khung tranh nghệ thuật treo tường với đồng hồ, thư viện ảnh, nhạc nền và hẹn giờ tắt.',
+    theme_color: '#0C0B0A',
+    background_color: '#0C0B0A',
+    display: 'standalone' as const,
+    orientation: 'any' as const,
+    start_url: '/',
+    scope: '/',
+    icons: [
+      {
+        src: '/pwa-192x192.png',
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/pwa-512x512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/pwa-maskable-512x512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  };
+
   return {
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
-        manifest: {
-          id: '/',
-          name: 'Họa Bích — Tranh Máy Chiếu',
-          short_name: 'Họa Bích',
-          description: 'Biến máy chiếu thành khung tranh nghệ thuật treo tường với đồng hồ, thư viện ảnh, nhạc nền và hẹn giờ tắt.',
-          theme_color: '#0C0B0A',
-          background_color: '#0C0B0A',
-          display: 'standalone',
-          orientation: 'any',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
+        manifest: pwaManifest,
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
@@ -80,10 +90,29 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: !isHmrDisabled,
           type: 'module',
         },
       }),
+      // Serve manifest cleanly in dev when HMR is disabled (avoids vite-plugin-pwa HMR send crash)
+      {
+        name: 'serve-pwa-manifest-no-hmr',
+        apply: 'serve',
+        configureServer(server) {
+          if (!isHmrDisabled) return;
+          server.middlewares.use('/manifest.webmanifest', (_req, res) => {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.end(JSON.stringify(pwaManifest));
+          });
+        },
+        transformIndexHtml(html) {
+          if (!isHmrDisabled || html.includes('rel="manifest"')) return html;
+          return html.replace(
+            '</head>',
+            '    <link rel="manifest" href="/manifest.webmanifest" />\n  </head>'
+          );
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

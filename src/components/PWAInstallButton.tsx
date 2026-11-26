@@ -44,7 +44,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
 
       {showGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
           onClick={() => setShowGuide(false)}
         >
           <div
@@ -99,7 +99,7 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl bg-[#1A1714]/95 border border-[#C89B63]/40 px-4 py-2 text-xs font-medium text-[#F4EFE6] shadow-xl backdrop-blur-md whitespace-nowrap">
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl bg-[#1A1714]/96 border border-[#C89B63]/40 px-4 py-2 text-xs font-medium text-[#F4EFE6] shadow-xl whitespace-nowrap">
       <WifiOff className="w-3.5 h-3.5 text-[#C89B63] shrink-0" />
       <span>Chế độ ngoại tuyến · Đang dùng bộ tranh &amp; nhạc lưu sẵn</span>
     </div>

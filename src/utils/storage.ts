@@ -14,6 +14,18 @@ export function loadSettings(): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      aquarium: {
+        ...DEFAULT_SETTINGS.aquarium,
+        ...(parsed.aquarium ?? {}),
+      },
+      koi: {
+        ...DEFAULT_SETTINGS.koi,
+        ...(parsed.koi ?? {}),
+      },
+      dog: {
+        ...DEFAULT_SETTINGS.dog,
+        ...(parsed.dog ?? {}),
+      },
       display: {
         ...DEFAULT_SETTINGS.display,
         ...(parsed.display ?? {}),

@@ -92,6 +92,13 @@ export const AMBIENT_TRACKS: AudioTrack[] = [
     presetId: 'ocean-dusk',
   },
   {
+    id: 'preset-coral-reef',
+    title: 'Dòng nước rạn san hô',
+    subtitle: 'Tiếng dòng chảy dưới đáy biển và bọt khí êm dịu',
+    kind: 'procedural',
+    presetId: 'coral-reef',
+  },
+  {
     id: 'preset-hearth-fire',
     title: 'Lửa ấm lò sưởi',
     subtitle: 'Tiếng củi cháy lách tách không gian ấm cúng',
@@ -108,7 +115,45 @@ export const AMBIENT_TRACKS: AudioTrack[] = [
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  projectionMode: 'aquarium',
   activeArtworkId: CURATED_ARTWORKS[0].id,
+  aquarium: {
+    waterTheme: 'lagoon',
+    species: [
+      'clownfish',
+      'blue-tang',
+      'yellow-tang',
+      'moorish-idol',
+      'emperor-angel',
+      'copperband',
+      'anthias',
+    ],
+    fishDensity: 'balanced',
+    corals: ['staghorn', 'brain', 'seafan', 'anemone'],
+    plantStyle: 'mixed',
+    currentSpeed: 48,
+    currentDirection: 'gentle-swirl',
+    bubbles: true,
+    caustics: true,
+    tapMode: 'smart',
+  },
+  koi: {
+    pondTheme: 'zen-slate',
+    varieties: ['kohaku', 'yamabuki', 'sanke', 'tancho', 'benigoi', 'platinum'],
+    fishDensity: 'balanced',
+    flowerStyle: 'mixed',
+    flowerDensity: 'balanced',
+    ripples: true,
+    pebbles: true,
+    tapMode: 'smart',
+  },
+  dog: {
+    enabled: true,
+    actionMode: 'mixed',
+    autoVisit: true,
+    visitIntervalSec: 15,
+    soundEffects: true,
+  },
   display: {
     frame: 'oak',
     fitMode: 'cover',

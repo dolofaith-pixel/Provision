@@ -3,7 +3,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Dog,
+  Fish,
   Frame,
+  Hand,
   Images,
   Maximize2,
   Minimize2,
@@ -11,15 +14,23 @@ import {
   Music,
   Pause,
   Play,
+  SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { AMBIENT_TRACKS, CURATED_ARTWORKS } from './data/curatedArtworks';
 import {
   AppSettings,
+  AquariumConfig,
+  AquariumTapMode,
   Artwork,
   AudioTrack,
   ClockConfig,
   DisplayConfig,
+  DogConfig,
+  DogTrigger,
   DrawerTab,
+  KoiPondConfig,
+  ProjectionMode,
   SleepTimerState,
 } from './types';
 import {
@@ -45,6 +56,27 @@ function formatShortCountdown(totalSec: number): string {
   return hrs > 0 ? `${p(hrs)}:${p(mins)}:${p(secs)}` : `${p(mins)}:${p(secs)}`;
 }
 
+const WATER_THEME_LABELS: Record<AquariumConfig['waterTheme'], string> = {
+  'deep-reef': 'Rạn biển sâu',
+  lagoon: 'Vịnh san hô',
+  twilight: 'Hoàng hôn biển',
+  bioluminescent: 'Phát quang đêm',
+};
+
+const POND_THEME_LABELS: Record<KoiPondConfig['pondTheme'], string> = {
+  'zen-slate': 'Đá đen gương',
+  'emerald-garden': 'Ngọc bích thiền',
+  moonlight: 'Ánh trăng đêm',
+  'autumn-amber': 'Hổ phách thu',
+};
+
+const TAP_MODE_SHORT_LABELS: Record<AquariumTapMode, string> = {
+  smart: 'Chạm: Chọc & Ăn',
+  feed: 'Chạm: Thả mồi',
+  poke: 'Chạm: Chọc cá',
+  dog: 'Chạm: Gọi cún',
+};
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [customArtworks, setCustomArtworks] = useState<Artwork[]>([]);
@@ -58,6 +90,10 @@ export default function App() {
   const [isPlayingMusic, setIsPlayingMusic] = useState(false);
   const [blackoutActive, setBlackoutActive] = useState(false);
   const [sleepFadeLevel, setSleepFadeLevel] = useState(0);
+  const [feedCounter, setFeedCounter] = useState(0);
+  const [dogTrigger, setDogTrigger] = useState<DogTrigger | null>(null);
+  const [dogCatchCount, setDogCatchCount] = useState(0);
+  const dogTriggerSeqRef = useRef(0);
 
   const [timer, setTimer] = useState<SleepTimerState>({
     active: false,
@@ -69,7 +105,6 @@ export default function App() {
 
   const hudHideTimerRef = useRef<number | null>(null);
 
-  // Merge custom artworks ahead of curated or curated first
   const allArtworks = useMemo(
     () => [...CURATED_ARTWORKS, ...customArtworks],
     [customArtworks]
@@ -160,10 +195,17 @@ export default function App() {
     };
   }, [drawerOpen, hudVisible, scheduleHudHide]);
 
-  // Slideshow interval timer
+  // Slideshow interval timer (only in art mode)
   useEffect(() => {
     const mins = settings.display.slideshowMinutes;
-    if (mins <= 0 || blackoutActive || allArtworks.length < 2) return;
+    if (
+      settings.projectionMode !== 'art' ||
+      mins <= 0 ||
+      blackoutActive ||
+      allArtworks.length < 2
+    ) {
+      return;
+    }
     const id = window.setInterval(() => {
       setSettings((prev) => {
         const idx = allArtworks.findIndex((a) => a.id === prev.activeArtworkId);
@@ -172,7 +214,7 @@ export default function App() {
       });
     }, mins * 60 * 1000);
     return () => window.clearInterval(id);
-  }, [settings.display.slideshowMinutes, blackoutActive, allArtworks]);
+  }, [settings.projectionMode, settings.display.slideshowMinutes, blackoutActive, allArtworks]);
 
   // Sleep Timer countdown & 30-second smooth fade-out
   useEffect(() => {
@@ -221,7 +263,11 @@ export default function App() {
       setSettings((prev) => {
         const idx = allArtworks.findIndex((a) => a.id === prev.activeArtworkId);
         const nextIdx = (idx + delta + allArtworks.length) % allArtworks.length;
-        return { ...prev, activeArtworkId: allArtworks[nextIdx].id };
+        return {
+          ...prev,
+          projectionMode: 'art',
+          activeArtworkId: allArtworks[nextIdx].id,
+        };
       });
       revealHud();
     },
@@ -253,6 +299,27 @@ export default function App() {
     },
     [allTracks, settings.activeTrackId, settings.volume, isPlayingMusic]
   );
+
+  const handlePlayReefAudio = useCallback(() => {
+    const reefTrack = AMBIENT_TRACKS.find((t) => t.presetId === 'coral-reef');
+    if (!reefTrack) return;
+    setSettings((prev) => ({ ...prev, activeTrackId: reefTrack.id }));
+    ambientAudio.play(reefTrack, settings.volume);
+    setIsPlayingMusic(true);
+  }, [settings.volume]);
+
+  const handlePlayZenAudio = useCallback(() => {
+    const zenTrack = AMBIENT_TRACKS.find((t) => t.presetId === 'zen-chimes');
+    if (!zenTrack) return;
+    setSettings((prev) => ({ ...prev, activeTrackId: zenTrack.id }));
+    ambientAudio.play(zenTrack, settings.volume);
+    setIsPlayingMusic(true);
+  }, [settings.volume]);
+
+  const handleTriggerDog = useCallback((mode: 'scare' | 'eat') => {
+    dogTriggerSeqRef.current += 1;
+    setDogTrigger({ id: dogTriggerSeqRef.current, mode });
+  }, []);
 
   const handleToggleFullscreen = useCallback(async () => {
     try {
@@ -291,6 +358,21 @@ export default function App() {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handleStepArtwork(-1);
+      } else if (e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          projectionMode:
+            prev.projectionMode === 'art'
+              ? 'aquarium'
+              : prev.projectionMode === 'aquarium'
+                ? 'koi'
+                : 'art',
+        }));
+        revealHud();
+      } else if (e.key === 'd' || e.key === 'D') {
+        e.preventDefault();
+        handleTriggerDog(settings.dog.actionMode === 'eat' ? 'eat' : 'scare');
       } else if (e.key === ' ') {
         e.preventDefault();
         handleTogglePlayMusic();
@@ -320,10 +402,15 @@ export default function App() {
     handleStepArtwork,
     handleTogglePlayMusic,
     handleToggleFullscreen,
+    handleTriggerDog,
+    settings.dog.actionMode,
     revealHud,
   ]);
 
   const handleOpenTab = (tab: DrawerTab) => {
+    if (tab === 'aquarium' && settings.projectionMode === 'art') {
+      setSettings((prev) => ({ ...prev, projectionMode: 'aquarium' }));
+    }
     if (drawerOpen && activeTab === tab) {
       setDrawerOpen(false);
     } else {
@@ -444,6 +531,31 @@ export default function App() {
     }));
   };
 
+  const handleAquariumChange = (patch: Partial<AquariumConfig>) => {
+    setSettings((prev) => ({
+      ...prev,
+      aquarium: { ...prev.aquarium, ...patch },
+    }));
+  };
+
+  const handleKoiChange = (patch: Partial<KoiPondConfig>) => {
+    setSettings((prev) => ({
+      ...prev,
+      koi: { ...prev.koi, ...patch },
+    }));
+  };
+
+  const handleDogChange = (patch: Partial<DogConfig>) => {
+    setSettings((prev) => ({
+      ...prev,
+      dog: { ...prev.dog, ...patch },
+    }));
+  };
+
+  const handleSetProjectionMode = (mode: ProjectionMode) => {
+    setSettings((prev) => ({ ...prev, projectionMode: mode }));
+  };
+
   const handleClockChange = (patch: Partial<ClockConfig>) => {
     setSettings((prev) => ({
       ...prev,
@@ -452,6 +564,20 @@ export default function App() {
   };
 
   const showFloatingChrome = hudVisible && !drawerOpen && !blackoutActive;
+  const isAquarium = settings.projectionMode === 'aquarium';
+  const isKoi = settings.projectionMode === 'koi';
+  const isWaterScene = isAquarium || isKoi;
+  const activeTapMode: AquariumTapMode = isKoi
+    ? (settings.koi.tapMode ?? 'smart')
+    : (settings.aquarium.tapMode ?? 'smart');
+
+  const handleCycleTapMode = () => {
+    const order: AquariumTapMode[] = ['smart', 'feed', 'poke', 'dog'];
+    const next = order[(order.indexOf(activeTapMode) + 1) % order.length];
+    if (isKoi) handleKoiChange({ tapMode: next });
+    else handleAquariumChange({ tapMode: next });
+    revealHud();
+  };
 
   return (
     <main
@@ -460,13 +586,21 @@ export default function App() {
       }}
       className="relative h-dvh w-screen overflow-hidden bg-[#0C0B0A] text-[#F4EFE6]"
     >
-      {/* Full-Viewport Wall Art Canvas */}
+      {/* Full-Viewport Wall Art / 3D Aquarium / 3D Zen Koi Pond Canvas */}
       <WallCanvas
+        projectionMode={settings.projectionMode}
         artwork={activeArtwork}
+        aquarium={settings.aquarium}
+        koi={settings.koi}
+        dog={settings.dog}
+        dogTrigger={dogTrigger}
+        feedCounter={feedCounter}
         display={settings.display}
         clock={settings.clock}
         sleepFadeLevel={sleepFadeLevel}
+        drawerOpen={drawerOpen}
         onCanvasTap={handleCanvasTap}
+        onDogCatch={() => setDogCatchCount((c) => c + 1)}
       />
 
       {/* Offline status notification */}
@@ -483,11 +617,47 @@ export default function App() {
           Họa Bích
         </span>
 
-        {/* Zone 2: Clean unboxed artwork caption & sleep timer metadata */}
+        {/* Zone 2: Clean unboxed caption & sleep timer metadata */}
         <div className="hidden md:flex items-center gap-2.5 text-xs text-[#D6CFC4] min-w-0">
-          <span className="truncate font-medium text-[#F4EFE6]">{activeArtwork.title}</span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate text-[#A39B8F]">{activeArtwork.artist}</span>
+          {isKoi ? (
+            <>
+              <span className="truncate font-medium text-[#F4EFE6]">Hồ cá Koi 3D</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-[#A39B8F]">
+                {POND_THEME_LABELS[settings.koi.pondTheme]}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#A39B8F] tabular-nums whitespace-nowrap">
+                {settings.koi.varieties.length} giống Koi
+              </span>
+            </>
+          ) : isAquarium ? (
+            <>
+              <span className="truncate font-medium text-[#F4EFE6]">Hồ cá thủy sinh 3D</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-[#A39B8F]">
+                {WATER_THEME_LABELS[settings.aquarium.waterTheme]}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#A39B8F] tabular-nums whitespace-nowrap">
+                {settings.aquarium.species.length} loài cá
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="truncate font-medium text-[#F4EFE6]">{activeArtwork.title}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-[#A39B8F]">{activeArtwork.artist}</span>
+            </>
+          )}
+          {isWaterScene && dogCatchCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#C89B63] tabular-nums whitespace-nowrap">
+                Cún đớp {dogCatchCount} cá
+              </span>
+            </>
+          )}
           {timer.active && (
             <>
               <span aria-hidden="true">·</span>
@@ -504,7 +674,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void handleToggleFullscreen()}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#161412]/85 backdrop-blur-md border border-[#F4EFE6]/16 px-4 py-2 text-xs font-medium text-[#F4EFE6] hover:bg-[#221F1B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#161412]/92 border border-[#F4EFE6]/16 px-4 py-2 text-xs font-medium text-[#F4EFE6] hover:bg-[#221F1B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isFullscreen ? (
               <>
@@ -525,32 +695,98 @@ export default function App() {
       {/* Bottom Ergonomic Floating Control Dock */}
       <nav
         aria-label="Thanh điều khiển trình chiếu"
-        className={`fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-24px)] transition-all duration-300 ${
+        className={`fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-20px)] transition-all duration-300 ${
           showFloatingChrome
             ? 'opacity-100 translate-y-0 pointer-events-auto'
             : 'opacity-0 translate-y-4 pointer-events-none'
         }`}
       >
-        <div className="flex items-center gap-1 sm:gap-1.5 rounded-2xl bg-[#141210]/88 backdrop-blur-xl border border-[#F4EFE6]/14 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
-          {/* Quick Prev / Next Artwork */}
-          <div className="hidden sm:flex items-center gap-0.5 pr-1.5 mr-1 border-r border-[#F4EFE6]/10">
-            <button
-              type="button"
-              onClick={() => handleStepArtwork(-1)}
-              aria-label="Tranh trước"
-              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleStepArtwork(1)}
-              aria-label="Tranh tiếp theo"
-              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors cursor-pointer"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+        <div className="flex items-center gap-1 sm:gap-1.5 rounded-2xl bg-[#141210]/94 border border-[#F4EFE6]/14 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
+          {/* Quick Prev / Next Artwork OR Water Scene Controls (Koi/Tank toggle + Dog Scare/Eat + Tap Mode + Feed) */}
+          {isWaterScene ? (
+            <div className="flex items-center gap-1 pr-1.5 mr-1 border-r border-[#F4EFE6]/10">
+              <button
+                type="button"
+                onClick={() => {
+                  handleSetProjectionMode(isKoi ? 'aquarium' : 'koi');
+                  revealHud();
+                }}
+                aria-label={isKoi ? 'Đổi sang hồ cá thủy sinh 3D' : 'Đổi sang hồ cá Koi 3D'}
+                title={isKoi ? 'Đổi sang hồ cá thủy sinh 3D' : 'Đổi sang hồ cá Koi 3D'}
+                className="min-h-[44px] px-2.5 rounded-xl bg-[#24201B] border border-[#F4EFE6]/10 text-xs font-medium text-[#F4EFE6] hover:border-[#C89B63]/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isKoi ? 'Hồ thủy sinh' : 'Hồ Koi'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleTriggerDog('scare');
+                  revealHud();
+                }}
+                aria-label="Cún lặn bơi dọa cá"
+                title="Cún lặn bơi dọa cá"
+                className="min-h-[44px] px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Dog className="w-4 h-4 text-[#C89B63] shrink-0" />
+                <span className="hidden lg:inline">Dọa cá</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleTriggerDog('eat');
+                  revealHud();
+                }}
+                aria-label="Cún lặn bơi ăn cá"
+                title="Cún lặn bơi ăn cá"
+                className="hidden sm:flex min-h-[44px] px-2.5 rounded-xl items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Dog className="w-4 h-4 text-[#E68A45] shrink-0" />
+                <span className="hidden lg:inline">Ăn cá</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCycleTapMode}
+                aria-label="Đổi chế độ chạm màn hình hồ cá"
+                title="Đổi chế độ chạm: Thông minh / Thả mồi / Chọc cá / Gọi cún"
+                className="hidden md:flex min-h-[44px] px-2.5 rounded-xl items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Hand className="w-4 h-4 text-[#C89B63] shrink-0" />
+                <span className="hidden xl:inline">{TAP_MODE_SHORT_LABELS[activeTapMode]}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedCounter((c) => c + 1);
+                  revealHud();
+                }}
+                aria-label="Thả thức ăn cho cá"
+                title="Thả thức ăn cho cá"
+                className="min-h-[44px] px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-[#C89B63] shrink-0" />
+                <span className="hidden sm:inline">Cho ăn</span>
+              </button>
+            </div>
+          ) : (
+            <div className="hidden sm:flex items-center gap-0.5 pr-1.5 mr-1 border-r border-[#F4EFE6]/10">
+              <button
+                type="button"
+                onClick={() => handleStepArtwork(-1)}
+                aria-label="Tranh trước"
+                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStepArtwork(1)}
+                aria-label="Tranh tiếp theo"
+                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           {/* Quick Play/Pause Ambient Audio */}
           <button
@@ -568,10 +804,11 @@ export default function App() {
 
           <span className="h-6 w-px bg-[#F4EFE6]/10 mx-0.5" aria-hidden="true" />
 
-          {/* 5 Studio Drawer Triggers */}
+          {/* 6 Studio Drawer Triggers */}
           {(
             [
               { id: 'gallery', label: 'Tranh', icon: Images },
+              { id: 'aquarium', label: 'Hồ cá', icon: Fish },
               { id: 'display', label: 'Khung', icon: Frame },
               { id: 'clock', label: 'Đồng hồ', icon: Clock },
               { id: 'music', label: 'Nhạc', icon: Music },
@@ -580,6 +817,8 @@ export default function App() {
           ).map((item) => {
             const Icon = item.icon;
             const highlight =
+              (item.id === 'aquarium' && isWaterScene) ||
+              (item.id === 'gallery' && !isWaterScene) ||
               (item.id === 'timer' && timer.active) ||
               (item.id === 'music' && isPlayingMusic);
             return (
@@ -589,19 +828,32 @@ export default function App() {
                 aria-label={item.label}
                 title={item.label}
                 onClick={() => handleOpenTab(item.id)}
-                className={`min-w-[44px] min-h-[44px] px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-w-[44px] min-h-[44px] px-2 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   highlight
                     ? 'text-[#C89B63] hover:bg-[#F4EFE6]/8'
                     : 'text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">{item.label}</span>
+                <span className="hidden md:inline">{item.label}</span>
               </button>
             );
           })}
         </div>
       </nav>
+
+      {/* Discreet Corner Control Trigger when HUD auto-hides in Water Scenes so glass/water stays 100% interactive */}
+      {isWaterScene && !showFloatingChrome && !drawerOpen && !blackoutActive && (
+        <button
+          type="button"
+          onClick={revealHud}
+          aria-label="Hiện thanh điều khiển"
+          title="Hiện thanh điều khiển"
+          className="fixed bottom-5 right-5 z-30 min-w-[44px] min-h-[44px] rounded-xl bg-[#141210]/55 hover:bg-[#141210]/92 border border-[#F4EFE6]/18 text-[#F4EFE6]/80 hover:text-[#F4EFE6] flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
+      )}
 
       {/* Studio Control Drawer */}
       <StudioDrawer
@@ -612,13 +864,30 @@ export default function App() {
           setDrawerOpen(false);
           revealHud();
         }}
+        projectionMode={settings.projectionMode}
+        onSetProjectionMode={handleSetProjectionMode}
         artworks={allArtworks}
         activeArtworkId={activeArtwork.id}
         onSelectArtwork={(id) =>
-          setSettings((prev) => ({ ...prev, activeArtworkId: id }))
+          setSettings((prev) => ({
+            ...prev,
+            projectionMode: 'art',
+            activeArtworkId: id,
+          }))
         }
         onAddArtwork={handleAddArtwork}
         onDeleteArtwork={handleDeleteArtwork}
+        aquarium={settings.aquarium}
+        onAquariumChange={handleAquariumChange}
+        koi={settings.koi}
+        onKoiChange={handleKoiChange}
+        dog={settings.dog}
+        dogCatchCount={dogCatchCount}
+        onDogChange={handleDogChange}
+        onTriggerDog={handleTriggerDog}
+        onFeedFish={() => setFeedCounter((c) => c + 1)}
+        onPlayReefAudio={handlePlayReefAudio}
+        onPlayZenAudio={handlePlayZenAudio}
         display={settings.display}
         onDisplayChange={handleDisplayChange}
         clock={settings.clock}

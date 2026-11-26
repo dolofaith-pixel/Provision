@@ -1,14 +1,19 @@
 import React from 'react';
-import { Clock, Frame, Images, Moon, Music, X } from 'lucide-react';
+import { Clock, Fish, Frame, Images, Moon, Music, X } from 'lucide-react';
 import {
+  AquariumConfig,
   Artwork,
   AudioTrack,
   ClockConfig,
   DisplayConfig,
+  DogConfig,
   DrawerTab,
+  KoiPondConfig,
+  ProjectionMode,
   SleepTimerState,
 } from '../types';
 import { GalleryTab } from './drawer/GalleryTab';
+import { AquariumTab } from './drawer/AquariumTab';
 import { DisplayTab } from './drawer/DisplayTab';
 import { ClockTab } from './drawer/ClockTab';
 import { MusicTab } from './drawer/MusicTab';
@@ -19,11 +24,24 @@ interface StudioDrawerProps {
   activeTab: DrawerTab;
   onChangeTab: (tab: DrawerTab) => void;
   onClose: () => void;
+  projectionMode: ProjectionMode;
+  onSetProjectionMode: (mode: ProjectionMode) => void;
   artworks: Artwork[];
   activeArtworkId: string;
   onSelectArtwork: (id: string) => void;
   onAddArtwork: (art: Artwork) => Promise<void>;
   onDeleteArtwork: (id: string) => Promise<void>;
+  aquarium: AquariumConfig;
+  onAquariumChange: (patch: Partial<AquariumConfig>) => void;
+  koi: KoiPondConfig;
+  onKoiChange: (patch: Partial<KoiPondConfig>) => void;
+  dog: DogConfig;
+  dogCatchCount: number;
+  onDogChange: (patch: Partial<DogConfig>) => void;
+  onTriggerDog: (mode: 'scare' | 'eat') => void;
+  onFeedFish: () => void;
+  onPlayReefAudio: () => void;
+  onPlayZenAudio: () => void;
   display: DisplayConfig;
   onDisplayChange: (patch: Partial<DisplayConfig>) => void;
   clock: ClockConfig;
@@ -50,6 +68,7 @@ interface StudioDrawerProps {
 
 const TABS: { id: DrawerTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'gallery', label: 'Tranh', icon: Images },
+  { id: 'aquarium', label: 'Hồ cá', icon: Fish },
   { id: 'display', label: 'Khung', icon: Frame },
   { id: 'clock', label: 'Đồng hồ', icon: Clock },
   { id: 'music', label: 'Nhạc', icon: Music },
@@ -58,6 +77,7 @@ const TABS: { id: DrawerTab; label: string; icon: React.ComponentType<{ classNam
 
 const TAB_TITLES: Record<DrawerTab, string> = {
   gallery: 'Thư viện & Chọn tranh',
+  aquarium: 'Hồ cá biển 3D',
   display: 'Khung tranh & Ánh sáng',
   clock: 'Đồng hồ trên tường',
   music: 'Nhạc nền không gian',
@@ -69,11 +89,24 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
   activeTab,
   onChangeTab,
   onClose,
+  projectionMode,
+  onSetProjectionMode,
   artworks,
   activeArtworkId,
   onSelectArtwork,
   onAddArtwork,
   onDeleteArtwork,
+  aquarium,
+  onAquariumChange,
+  koi,
+  onKoiChange,
+  dog,
+  dogCatchCount,
+  onDogChange,
+  onTriggerDog,
+  onFeedFish,
+  onPlayReefAudio,
+  onPlayZenAudio,
   display,
   onDisplayChange,
   clock,
@@ -101,7 +134,7 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
     <aside
       aria-label="Bảng tùy chỉnh trình chiếu"
       aria-hidden={!open}
-      className={`fixed z-40 bg-[#141210]/96 backdrop-blur-2xl border-[#F4EFE6]/12 shadow-[0_24px_80px_rgba(0,0,0,0.85)] flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] inset-x-0 bottom-0 max-h-[82dvh] rounded-t-3xl border-t md:inset-y-0 md:right-0 md:left-auto md:w-[420px] md:max-h-none md:rounded-none md:border-t-0 md:border-l ${
+      className={`fixed z-40 bg-[#141210]/97 border-[#F4EFE6]/12 shadow-[0_24px_80px_rgba(0,0,0,0.85)] flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] inset-x-0 bottom-0 max-h-[82dvh] rounded-t-3xl border-t md:inset-y-0 md:right-0 md:left-auto md:w-[440px] md:max-h-none md:rounded-none md:border-t-0 md:border-l ${
         open
           ? 'translate-y-0 md:translate-x-0 pointer-events-auto'
           : 'translate-y-full md:translate-y-0 md:translate-x-full pointer-events-none'
@@ -115,7 +148,11 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
       {/* Header */}
       <div className="px-5 pt-3 pb-3 md:pt-5 flex items-center justify-between gap-4 border-b border-[#F4EFE6]/10 shrink-0">
         <h2 className="font-serif text-2xl font-medium text-[#F4EFE6] truncate">
-          {TAB_TITLES[activeTab]}
+          {activeTab === 'aquarium'
+            ? projectionMode === 'koi'
+              ? 'Hồ cá Koi 3D'
+              : 'Hồ cá thủy sinh 3D'
+            : TAB_TITLES[activeTab]}
         </h2>
         <button
           type="button"
@@ -130,7 +167,7 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
       {/* Tab Navigation */}
       <nav
         aria-label="Mục tùy chỉnh"
-        className="px-4 py-2.5 grid grid-cols-5 gap-1 border-b border-[#F4EFE6]/10 shrink-0"
+        className="px-3 py-2.5 grid grid-cols-6 gap-1 border-b border-[#F4EFE6]/10 shrink-0"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -147,7 +184,9 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span className="text-[11px] font-medium whitespace-nowrap">{tab.label}</span>
+              <span className="text-[10px] sm:text-[11px] font-medium whitespace-nowrap">
+                {tab.label}
+              </span>
             </button>
           );
         })}
@@ -162,6 +201,24 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
             onSelectArtwork={onSelectArtwork}
             onAddArtwork={onAddArtwork}
             onDeleteArtwork={onDeleteArtwork}
+          />
+        )}
+
+        {activeTab === 'aquarium' && (
+          <AquariumTab
+            projectionMode={projectionMode}
+            aquarium={aquarium}
+            koi={koi}
+            dog={dog}
+            dogCatchCount={dogCatchCount}
+            onSetProjectionMode={onSetProjectionMode}
+            onChange={onAquariumChange}
+            onKoiChange={onKoiChange}
+            onDogChange={onDogChange}
+            onTriggerDog={onTriggerDog}
+            onFeedFish={onFeedFish}
+            onPlayReefAudio={onPlayReefAudio}
+            onPlayZenAudio={onPlayZenAudio}
           />
         )}
 

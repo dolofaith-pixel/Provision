@@ -230,6 +230,66 @@ class AmbientAudioEngine {
       noiseSrc.start();
       lfo.start();
       this.activeNodes.push(noiseSrc, filter, waveGain, lfo, lfoFreqGain, lfoAmpGain);
+    } else if (preset === 'coral-reef') {
+      // Deep underwater current wash + soft harmonic drift + sporadic rising bubble blips
+      const waterSrc = ctx.createBufferSource();
+      waterSrc.buffer = this.createNoiseBuffer(ctx, 5, true);
+      waterSrc.loop = true;
+
+      const subFilter = ctx.createBiquadFilter();
+      subFilter.type = 'lowpass';
+      subFilter.frequency.value = 210;
+      subFilter.Q.value = 1.4;
+
+      const waterGain = ctx.createGain();
+      waterGain.gain.value = 0.44;
+
+      const currentLfo = ctx.createOscillator();
+      currentLfo.type = 'sine';
+      currentLfo.frequency.value = 0.08;
+      const currentDepth = ctx.createGain();
+      currentDepth.gain.value = 85;
+      currentLfo.connect(currentDepth);
+      currentDepth.connect(subFilter.frequency);
+
+      waterSrc.connect(subFilter);
+      subFilter.connect(waterGain);
+      waterGain.connect(master);
+      waterSrc.start();
+      currentLfo.start();
+      this.activeNodes.push(waterSrc, subFilter, waterGain, currentLfo, currentDepth);
+
+      // Gentle underwater warm drone
+      const drone = ctx.createOscillator();
+      drone.type = 'sine';
+      drone.frequency.value = 98.0; // G2
+      const droneGain = ctx.createGain();
+      droneGain.gain.value = 0.032;
+      drone.connect(droneGain);
+      droneGain.connect(master);
+      drone.start();
+      this.activeNodes.push(drone, droneGain);
+
+      // Soft rising bubble droplets
+      const bubbleLoop = window.setInterval(() => {
+        if (!this.isPlaying || !this.ctx || !this.masterGain) return;
+        if (Math.random() > 0.55) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        const startFreq = 260 + Math.random() * 280;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(startFreq, now);
+        osc.frequency.exponentialRampToValueAtTime(startFreq * 1.85, now + 0.14);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.025 + Math.random() * 0.02, now + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 0.18);
+      }, 620);
+      this.activeIntervals.push(bubbleLoop);
     } else if (preset === 'hearth-fire') {
       // Warm low rumble + gentle random crackles
       const rumble = ctx.createBufferSource();
