@@ -1,339 +1,654 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  Dog,
-  Fish,
-  Frame,
-  Hand,
-  Images,
-  Maximize2,
-  Minimize2,
-  Moon,
-  Music,
-  Pause,
-  Play,
+  Bluetooth,
+  BluetoothConnected,
+  ChevronDown,
+  ChevronUp,
+  Gamepad2,
+  Keyboard,
   SlidersHorizontal,
-  Sparkles,
+  Tv,
 } from 'lucide-react';
-import { AMBIENT_TRACKS, CURATED_ARTWORKS } from './data/curatedArtworks';
 import {
-  AppSettings,
-  AquariumConfig,
-  AquariumTapMode,
-  Artwork,
-  AudioTrack,
-  ClockConfig,
-  DisplayConfig,
-  DogConfig,
-  DogTrigger,
-  DrawerTab,
-  KoiPondConfig,
-  ProjectionMode,
-  SleepTimerState,
-} from './types';
+  bluetoothManager,
+  encodeProjectorAction,
+  isWebBluetoothSupported,
+  loadSavedDevices,
+  parseRawUserPacket,
+  persistSavedDevices,
+  SIMULATOR_PROJECTORS,
+} from './remote/bluetoothService';
 import {
-  deleteCustomArtwork,
-  loadCustomArtworks,
-  loadSettings,
-  saveCustomArtwork,
-  saveSettings,
-} from './utils/storage';
-import { ambientAudio } from './utils/ambientAudioEngine';
-import { useWakeLock } from './hooks/useWakeLock';
-import { WallCanvas } from './components/WallCanvas';
-import { StudioDrawer } from './components/StudioDrawer';
-import { BlackoutOverlay } from './components/BlackoutOverlay';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+  applyProjectorAction,
+  describeRemoteAction,
+  INITIAL_PROJECTOR_STATE,
+} from './remote/projectorReducer';
+import {
+  AppTab,
+  BluetoothConnectionState,
+  BluetoothProtocolId,
+  CommandLogEntry,
+  NativeBluetoothDeviceInfo,
+  ParsedVoiceCommand,
+  PayloadFormatId,
+  ProjectorState,
+  RemoteAction,
+  SavedBluetoothDevice,
+} from './remote/types';
+import { useVietnameseVoice } from './remote/useVietnameseVoice';
+import { RemotePad } from './remote/components/RemotePad';
+import { ProjectorPreview } from './remote/components/ProjectorPreview';
+import { VoicePanel } from './remote/components/VoicePanel';
+import { OpticsPanel } from './remote/components/OpticsPanel';
+import { SourcesAppsPanel } from './remote/components/SourcesAppsPanel';
+import { BluetoothPanel } from './remote/components/BluetoothPanel';
+import { VirtualKeyboard } from './remote/components/VirtualKeyboard';
+import { ProjectorReceiverView } from './remote/components/ProjectorReceiverView';
+import { joinPairingRoom, sendPairedCommand } from './remote/pairingService';
+import {
+  connectNativeHidDevice,
+  disconnectNativeHidDevice,
+  getNativeBondedDevices,
+  isNativeApkRuntime,
+  makeNativePhoneDiscoverable,
+  openNativeBluetoothSettings,
+  sendNativeHidAction,
+  startNativeBluetoothDiscovery,
+  subscribeNativeHidEvents,
+} from './remote/nativeAndroidHid';
 
-function formatShortCountdown(totalSec: number): string {
-  const s = Math.max(0, Math.floor(totalSec));
-  const hrs = Math.floor(s / 3600);
-  const mins = Math.floor((s % 3600) / 60);
-  const secs = s % 60;
-  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
-  return hrs > 0 ? `${p(hrs)}:${p(mins)}:${p(secs)}` : `${p(mins)}:${p(secs)}`;
-}
-
-const WATER_THEME_LABELS: Record<AquariumConfig['waterTheme'], string> = {
-  'deep-reef': 'Rạn biển sâu',
-  lagoon: 'Vịnh san hô',
-  twilight: 'Hoàng hôn biển',
-  bioluminescent: 'Phát quang đêm',
-};
-
-const POND_THEME_LABELS: Record<KoiPondConfig['pondTheme'], string> = {
-  'zen-slate': 'Đá đen gương',
-  'emerald-garden': 'Ngọc bích thiền',
-  moonlight: 'Ánh trăng đêm',
-  'autumn-amber': 'Hổ phách thu',
-};
-
-const TAP_MODE_SHORT_LABELS: Record<AquariumTapMode, string> = {
-  smart: 'Chạm: Chọc & Ăn',
-  feed: 'Chạm: Thả mồi',
-  poke: 'Chạm: Chọc cá',
-  dog: 'Chạm: Gọi cún',
-};
+const NAV_TABS: {
+  id: AppTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'remote', label: 'Điều khiển', shortLabel: 'Điều khiển', icon: Gamepad2 },
+  { id: 'keyboard', label: 'Bàn phím', shortLabel: 'Bàn phím', icon: Keyboard },
+  { id: 'optics', label: 'Hình ảnh', shortLabel: 'Hình ảnh', icon: SlidersHorizontal },
+  { id: 'sources', label: 'Nguồn & Ứng dụng', shortLabel: 'Nguồn phát', icon: Tv },
+  { id: 'bluetooth', label: 'Bluetooth', shortLabel: 'Bluetooth', icon: Bluetooth },
+];
 
 export default function App() {
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [customArtworks, setCustomArtworks] = useState<Artwork[]>([]);
-  const [customTracks, setCustomTracks] = useState<AudioTrack[]>([]);
+  const [activeTab, setActiveTab] = useState<AppTab>('remote');
+  const [receiverMode, setReceiverMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('receiver') === '1';
+  });
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  const [voiceFeedbackEnabled, setVoiceFeedbackEnabled] = useState(true);
+  const [dictationStopSignal, setDictationStopSignal] = useState(0);
+  const [savedDevices, setSavedDevices] = useState<SavedBluetoothDevice[]>(() =>
+    loadSavedDevices()
+  );
+  const [isNativeApk] = useState<boolean>(() => isNativeApkRuntime());
+  const [nativeDevices, setNativeDevices] = useState<NativeBluetoothDeviceInfo[]>(() =>
+    isNativeApkRuntime() ? getNativeBondedDevices() : []
+  );
+  const [isNativeScanning, setIsNativeScanning] = useState(false);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<DrawerTab>('gallery');
-  const [hudVisible, setHudVisible] = useState(true);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
-  const [isPlayingMusic, setIsPlayingMusic] = useState(false);
-  const [blackoutActive, setBlackoutActive] = useState(false);
-  const [sleepFadeLevel, setSleepFadeLevel] = useState(0);
-  const [feedCounter, setFeedCounter] = useState(0);
-  const [dogTrigger, setDogTrigger] = useState<DogTrigger | null>(null);
-  const [dogCatchCount, setDogCatchCount] = useState(0);
-  const dogTriggerSeqRef = useRef(0);
-
-  const [timer, setTimer] = useState<SleepTimerState>({
-    active: false,
-    endsAt: null,
-    totalSeconds: 0,
-    remainingSeconds: 0,
-    fadeAudioAndVideo: true,
+  const [connection, setConnection] = useState<BluetoothConnectionState>(() => {
+    const initialList = loadSavedDevices();
+    const defaultDevice = initialList[0] ?? SIMULATOR_PROJECTORS[0];
+    return {
+      status: 'connected',
+      mode: 'simulator',
+      device: defaultDevice,
+      errorMessage: null,
+      warningMessage: null,
+      protocolId: defaultDevice.protocolId,
+      payloadFormat: 'android-keyevent',
+      customServiceUuid: '0000ffe0-0000-1000-8000-00805f9b34fb',
+      customWriteCharUuid: '0000ffe1-0000-1000-8000-00805f9b34fb',
+      bleSupported: isWebBluetoothSupported(),
+      discoveredChars: [],
+      activeWriteCharUuid: null,
+      lastRxMessage: null,
+      pairingCode: null,
+    };
   });
 
-  const hudHideTimerRef = useRef<number | null>(null);
+  const [projector, setProjector] = useState<ProjectorState>(INITIAL_PROJECTOR_STATE);
+  const [commandLog, setCommandLog] = useState<CommandLogEntry[]>([]);
 
-  const allArtworks = useMemo(
-    () => [...CURATED_ARTWORKS, ...customArtworks],
-    [customArtworks]
-  );
+  const warmupTimerRef = useRef<number | null>(null);
+  const autofocusTimerRef = useRef<number | null>(null);
+  const connectionRef = useRef(connection);
 
-  const allTracks = useMemo(
-    () => [...AMBIENT_TRACKS, ...customTracks],
-    [customTracks]
-  );
-
-  const activeArtwork = useMemo(
-    () => allArtworks.find((a) => a.id === settings.activeArtworkId) || CURATED_ARTWORKS[0],
-    [allArtworks, settings.activeArtworkId]
-  );
-
-  const activeTrack = useMemo(
-    () => allTracks.find((t) => t.id === settings.activeTrackId) || AMBIENT_TRACKS[0],
-    [allTracks, settings.activeTrackId]
-  );
-
-  // Keep Android screen awake while projecting (and release lock when blackout sleep activates)
-  const { isSupported: wakeLockSupported } = useWakeLock(
-    settings.keepAwake && !blackoutActive
-  );
-
-  // Load saved custom artworks from IndexedDB on mount
   useEffect(() => {
-    void loadCustomArtworks().then((items) => {
-      setCustomArtworks(items);
+    connectionRef.current = connection;
+  }, [connection]);
+
+  // Complete lamp warm-up animation after turning on
+  useEffect(() => {
+    if (!projector.warmingUp) return;
+    if (warmupTimerRef.current) window.clearTimeout(warmupTimerRef.current);
+    warmupTimerRef.current = window.setTimeout(() => {
+      setProjector((prev) =>
+        prev.warmingUp
+          ? {
+              ...prev,
+              warmingUp: false,
+              lastOsdMessage: 'Máy chiếu đã sẵn sàng',
+              lastOsdTimestamp: Date.now(),
+            }
+          : prev
+      );
+    }, 1100);
+    return () => {
+      if (warmupTimerRef.current) window.clearTimeout(warmupTimerRef.current);
+    };
+  }, [projector.warmingUp]);
+
+  // Complete autofocus calibration reticle after 1.1s
+  useEffect(() => {
+    if (!projector.autoFocusing) return;
+    if (autofocusTimerRef.current) window.clearTimeout(autofocusTimerRef.current);
+    autofocusTimerRef.current = window.setTimeout(() => {
+      setProjector((prev) =>
+        prev.autoFocusing
+          ? {
+              ...prev,
+              autoFocusing: false,
+              focus: 50,
+              lastOsdMessage: 'Đã lấy nét tự động sắc nét',
+              lastOsdTimestamp: Date.now(),
+            }
+          : prev
+      );
+    }, 1100);
+    return () => {
+      if (autofocusTimerRef.current) window.clearTimeout(autofocusTimerRef.current);
+    };
+  }, [projector.autoFocusing]);
+
+  // Sleep timer auto-power-off watcher
+  useEffect(() => {
+    if (!projector.sleepTimerEndsAt || !projector.power) return;
+    const id = window.setInterval(() => {
+      if (projector.sleepTimerEndsAt && Date.now() >= projector.sleepTimerEndsAt) {
+        setProjector((prev) => ({
+          ...prev,
+          power: false,
+          warmingUp: false,
+          sleepTimerMinutes: null,
+          sleepTimerEndsAt: null,
+          lastOsdMessage: 'Đã tự động tắt máy chiếu theo hẹn giờ',
+          lastOsdTimestamp: Date.now(),
+        }));
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [projector.sleepTimerEndsAt, projector.power]);
+
+  // Cleanup BLE & native HID connection on unmount
+  useEffect(() => {
+    return () => {
+      bluetoothManager.disconnect();
+      disconnectNativeHidDevice();
+    };
+  }, []);
+
+  // Subscribe to native Android APK BluetoothHidDevice events when running inside APK
+  useEffect(() => {
+    if (!isNativeApk) return;
+    setNativeDevices(getNativeBondedDevices());
+    const unsubscribe = subscribeNativeHidEvents((ev) => {
+      if (ev.type === 'device_found' && ev.device) {
+        setNativeDevices((prev) => {
+          const exists = prev.some((d) => d.address === ev.device!.address);
+          return exists
+            ? prev.map((d) => (d.address === ev.device!.address ? ev.device! : d))
+            : [ev.device!, ...prev];
+        });
+      } else if (ev.type === 'discovery_finished') {
+        setIsNativeScanning(false);
+      } else if (ev.type === 'bonding' || ev.type === 'connecting') {
+        setConnection((prev) => ({
+          ...prev,
+          status: 'connecting',
+          errorMessage: null,
+          warningMessage:
+            ev.type === 'bonding'
+              ? 'Đang ghép đôi Bluetooth với máy chiếu — hãy chọn Chấp nhận / Pair trên màn hình máy chiếu.'
+              : null,
+        }));
+      } else if (ev.type === 'connected' && ev.device) {
+        const hidSaved: SavedBluetoothDevice = {
+          id: `hid-${ev.device.address}`,
+          name: ev.device.name,
+          model: `Bluetooth HID · ${ev.device.address}`,
+          mode: 'native-hid',
+          protocolId: connectionRef.current.protocolId,
+          lastConnectedAt: Date.now(),
+        };
+        setSavedDevices((prev) => {
+          const next = [hidSaved, ...prev.filter((d) => d.id !== hidSaved.id)];
+          persistSavedDevices(next);
+          return next;
+        });
+        setConnection((prev) => ({
+          ...prev,
+          status: 'connected',
+          mode: 'native-hid',
+          device: hidSaved,
+          pairingCode: null,
+          errorMessage: null,
+          warningMessage: null,
+        }));
+      } else if (ev.type === 'disconnected') {
+        setConnection((prev) =>
+          prev.mode === 'native-hid'
+            ? {
+                ...prev,
+                status: 'disconnected',
+                mode: 'none',
+                errorMessage: 'Máy chiếu Bluetooth HID đã ngắt kết nối.',
+              }
+            : prev
+        );
+      } else if (ev.type === 'error' && ev.message) {
+        setIsNativeScanning(false);
+        setConnection((prev) => ({
+          ...prev,
+          status: prev.device ? 'connected' : 'error',
+          errorMessage: ev.message ?? null,
+        }));
+      }
+    });
+    return unsubscribe;
+  }, [isNativeApk]);
+
+  const dispatchRemoteAction = useCallback(
+    (
+      action: RemoteAction,
+      source: 'button' | 'voice' | 'touchpad' | 'macro' | 'keyboard' = 'button',
+      voiceText?: string
+    ) => {
+      setProjector((prev) => applyProjectorAction(prev, action));
+
+      const payloadFormat = connectionRef.current.payloadFormat;
+      const activeMode = connectionRef.current.mode;
+      const activePairingCode = connectionRef.current.pairingCode;
+      const isNativeHid = activeMode === 'native-hid';
+      const isReal = activeMode === 'real-ble' || activeMode === 'real-serial';
+      const isWifiPair = activeMode === 'wifi-pair' && Boolean(activePairingCode);
+
+      // Avoid flooding packet log on continuous pointer drag or live keystroke buffer sync
+      if (action.type === 'TOUCHPAD_MOVE' || action.type === 'KEYBOARD_TEXT_SYNC') {
+        const packet = encodeProjectorAction(action, payloadFormat);
+        if (isNativeHid && action.type === 'TOUCHPAD_MOVE') {
+          sendNativeHidAction(action);
+        } else if (isReal) {
+          void bluetoothManager.sendPacket(packet);
+        } else if (isWifiPair && activePairingCode) {
+          void sendPairedCommand(activePairingCode, action, describeRemoteAction(action));
+        }
+        return;
+      }
+
+      const packet = encodeProjectorAction(action, payloadFormat);
+      const label = describeRemoteAction(action);
+
+      const appendEntry = (delivered: boolean) => {
+        const entry: CommandLogEntry = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: Date.now(),
+          source,
+          label,
+          voiceText,
+          packetAscii: packet.ascii,
+          packetHex: packet.hex,
+          transport: isNativeHid
+            ? 'native-hid'
+            : isReal
+              ? 'real-ble'
+              : isWifiPair
+                ? 'wifi-pair'
+                : activeMode === 'simulator'
+                  ? 'simulator'
+                  : 'offline',
+          delivered,
+        };
+        setCommandLog((prev) => [entry, ...prev].slice(0, 40));
+      };
+
+      if (isNativeHid) {
+        const ok = sendNativeHidAction(action);
+        appendEntry(ok);
+      } else if (isReal) {
+        void bluetoothManager.sendPacket(packet).then((ok) => appendEntry(ok));
+      } else if (isWifiPair && activePairingCode) {
+        void sendPairedCommand(activePairingCode, action, label, voiceText).then((ok) =>
+          appendEntry(ok)
+        );
+      } else {
+        appendEntry(activeMode === 'simulator');
+      }
+    },
+    []
+  );
+
+  const handleParsedVoiceCommand = useCallback(
+    (parsed: ParsedVoiceCommand) => {
+      if (parsed.matched && parsed.action) {
+        dispatchRemoteAction(parsed.action, 'voice', parsed.rawText);
+      } else {
+        setProjector((prev) => ({
+          ...prev,
+          lastOsdMessage: parsed.label,
+          lastOsdTimestamp: Date.now(),
+        }));
+      }
+    },
+    [dispatchRemoteAction]
+  );
+
+  const voice = useVietnameseVoice({
+    onCommand: handleParsedVoiceCommand,
+    voiceFeedbackEnabled,
+  });
+
+  const handleToggleCommandVoice = useCallback(() => {
+    if (!voice.isListening) {
+      setDictationStopSignal((n) => n + 1);
+    }
+    voice.toggleListening();
+  }, [voice]);
+
+  // Real Web Bluetooth GATT Scan & Pair
+  const handleScanRealBluetooth = useCallback(async (namePrefix?: string) => {
+    setConnection((prev) => ({
+      ...prev,
+      status: 'scanning',
+      errorMessage: null,
+      warningMessage: null,
+    }));
+
+    try {
+      const { device, discoveredChars, activeWriteCharUuid, warning } =
+        await bluetoothManager.connectRealBle(
+          connectionRef.current.protocolId,
+          connectionRef.current.customServiceUuid,
+          connectionRef.current.customWriteCharUuid,
+          () => {
+            setConnection((prev) => ({
+              ...prev,
+              status: 'disconnected',
+              mode: 'none',
+              discoveredChars: [],
+              activeWriteCharUuid: null,
+              errorMessage: 'Thiết bị Bluetooth đã ngắt kết nối.',
+            }));
+          },
+          (rxMsg) => {
+            setConnection((prev) => ({ ...prev, lastRxMessage: rxMsg }));
+          },
+          namePrefix
+        );
+
+      setSavedDevices((prev) => {
+        const next = [device, ...prev.filter((d) => d.id !== device.id)];
+        persistSavedDevices(next);
+        return next;
+      });
+
+      setConnection((prev) => ({
+        ...prev,
+        status: 'connected',
+        mode: 'real-ble',
+        device,
+        discoveredChars,
+        activeWriteCharUuid,
+        errorMessage: null,
+        warningMessage: warning ?? null,
+        lastRxMessage: null,
+        pairingCode: null,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Không thể kết nối Bluetooth. Vui lòng kiểm tra Bluetooth trên điện thoại.';
+      setConnection((prev) => ({
+        ...prev,
+        status: prev.device ? 'connected' : 'error',
+        errorMessage: msg,
+      }));
+    }
+  }, []);
+
+  const handleConnectSerialSpp = useCallback(async () => {
+    setConnection((prev) => ({
+      ...prev,
+      status: 'scanning',
+      errorMessage: null,
+      warningMessage: null,
+    }));
+    try {
+      const { device } = await bluetoothManager.connectRealSerial(9600);
+      setSavedDevices((prev) => {
+        const next = [device, ...prev.filter((d) => d.id !== device.id)];
+        persistSavedDevices(next);
+        return next;
+      });
+      setConnection((prev) => ({
+        ...prev,
+        status: 'connected',
+        mode: 'real-serial',
+        device,
+        discoveredChars: [],
+        activeWriteCharUuid: null,
+        errorMessage: null,
+        warningMessage: null,
+        pairingCode: null,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Không thể mở cổng Bluetooth Serial (SPP).';
+      setConnection((prev) => ({
+        ...prev,
+        status: prev.device ? 'connected' : 'error',
+        errorMessage: msg,
+      }));
+    }
+  }, []);
+
+  const handleJoinPairingCode = useCallback(async (rawCode: string) => {
+    const cleanCode = rawCode.replace(/\D/g, '').slice(0, 6);
+    setConnection((prev) => ({
+      ...prev,
+      status: 'connecting',
+      errorMessage: null,
+      warningMessage: null,
+    }));
+
+    try {
+      await joinPairingRoom(cleanCode, 'Điện thoại điều khiển');
+      void bluetoothManager.disconnect();
+
+      const pairedDevice: SavedBluetoothDevice = {
+        id: `pair-${cleanCode}`,
+        name: `Màn chiếu ${cleanCode.slice(0, 3)} ${cleanCode.slice(3)}`,
+        model: 'Ghép đôi không dây trực tiếp',
+        mode: 'wifi-pair',
+        protocolId: connectionRef.current.protocolId,
+        lastConnectedAt: Date.now(),
+      };
+
+      setSavedDevices((prev) => {
+        const next = [pairedDevice, ...prev.filter((d) => d.id !== pairedDevice.id)];
+        persistSavedDevices(next);
+        return next;
+      });
+
+      setConnection((prev) => ({
+        ...prev,
+        status: 'connected',
+        mode: 'wifi-pair',
+        device: pairedDevice,
+        pairingCode: cleanCode,
+        discoveredChars: [],
+        activeWriteCharUuid: null,
+        errorMessage: null,
+        warningMessage: null,
+        lastRxMessage: null,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Không thể kết nối tới mã ghép đôi. Hãy kiểm tra màn chiếu vẫn đang mở.';
+      setConnection((prev) => ({
+        ...prev,
+        status: prev.device ? 'connected' : 'error',
+        errorMessage: msg,
+      }));
+    }
+  }, []);
+
+  const handleRefreshNativeBonded = useCallback(() => {
+    setNativeDevices(getNativeBondedDevices());
+  }, []);
+
+  const handleScanNativeHid = useCallback(() => {
+    setConnection((prev) => ({ ...prev, errorMessage: null, warningMessage: null }));
+    setNativeDevices(getNativeBondedDevices());
+    const started = startNativeBluetoothDiscovery();
+    setIsNativeScanning(started);
+  }, []);
+
+  const handleConnectNativeHid = useCallback((device: NativeBluetoothDeviceInfo) => {
+    void bluetoothManager.disconnect();
+    setConnection((prev) => ({
+      ...prev,
+      status: 'connecting',
+      errorMessage: null,
+      warningMessage: null,
+    }));
+    connectNativeHidDevice(device.address);
+  }, []);
+
+  const handleSelectSavedDevice = useCallback(
+    (device: SavedBluetoothDevice) => {
+      if (device.mode === 'native-hid') {
+        const addr = device.id.replace('hid-', '');
+        if (isNativeApk && addr) {
+          handleConnectNativeHid({ name: device.name, address: addr, bonded: true });
+        }
+        return;
+      }
+      if (device.mode === 'real-ble') {
+        void handleScanRealBluetooth();
+        return;
+      }
+      if (device.mode === 'real-serial') {
+        void handleConnectSerialSpp();
+        return;
+      }
+      if (device.mode === 'wifi-pair') {
+        const code = device.id.replace('pair-', '');
+        if (/^\d{6}$/.test(code)) {
+          void handleJoinPairingCode(code);
+        }
+        return;
+      }
+      void bluetoothManager.disconnect();
+      disconnectNativeHidDevice();
+      setConnection((prev) => ({
+        ...prev,
+        status: 'connected',
+        mode: 'simulator',
+        device,
+        protocolId: device.protocolId,
+        discoveredChars: [],
+        activeWriteCharUuid: null,
+        errorMessage: null,
+        warningMessage: null,
+        pairingCode: null,
+      }));
+    },
+    [
+      handleConnectNativeHid,
+      handleConnectSerialSpp,
+      handleJoinPairingCode,
+      handleScanRealBluetooth,
+      isNativeApk,
+    ]
+  );
+
+  const handleDisconnect = useCallback(() => {
+    void bluetoothManager.disconnect();
+    disconnectNativeHidDevice();
+    setConnection((prev) => ({
+      ...prev,
+      status: 'disconnected',
+      mode: 'none',
+      device: null,
+      discoveredChars: [],
+      activeWriteCharUuid: null,
+      errorMessage: null,
+      warningMessage: null,
+      lastRxMessage: null,
+      pairingCode: null,
+    }));
+  }, []);
+
+  const handleChangeProtocol = useCallback((protocolId: BluetoothProtocolId) => {
+    setConnection((prev) => ({ ...prev, protocolId }));
+  }, []);
+
+  const handleChangePayloadFormat = useCallback((payloadFormat: PayloadFormatId) => {
+    setConnection((prev) => ({ ...prev, payloadFormat }));
+  }, []);
+
+  const handleChangeCustomUuids = useCallback(
+    (customServiceUuid: string, customWriteCharUuid: string) => {
+      setConnection((prev) => ({ ...prev, customServiceUuid, customWriteCharUuid }));
+    },
+    []
+  );
+
+  const handleSelectWriteChar = useCallback((charUuid: string) => {
+    const ok = bluetoothManager.selectWriteCharacteristic(charUuid);
+    if (ok) {
+      setConnection((prev) => ({
+        ...prev,
+        activeWriteCharUuid: charUuid,
+        warningMessage: null,
+      }));
+    }
+  }, []);
+
+  const handleSendRawTest = useCallback((raw: string, asHex: boolean) => {
+    const packet = parseRawUserPacket(raw, asHex);
+    if (!packet) {
+      setConnection((prev) => ({
+        ...prev,
+        errorMessage: asHex
+          ? 'Chuỗi HEX không hợp lệ. Hãy nhập dạng: AA 01 0D 0A.'
+          : 'Vui lòng nhập nội dung lệnh.',
+      }));
+      return;
+    }
+    setConnection((prev) => ({ ...prev, errorMessage: null }));
+    void bluetoothManager.sendPacket(packet).then((delivered) => {
+      const entry: CommandLogEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: Date.now(),
+        source: 'button',
+        label: asHex ? `Gửi HEX thô` : `Gửi lệnh thô: ${raw}`,
+        packetAscii: packet.ascii,
+        packetHex: packet.hex,
+        transport: 'real-ble',
+        delivered,
+      };
+      setCommandLog((prev) => [entry, ...prev].slice(0, 40));
     });
   }, []);
 
-  // Persist settings to localStorage whenever changed
-  useEffect(() => {
-    saveSettings(settings);
-  }, [settings]);
-
-  // Keep volume synchronized with audio engine
-  useEffect(() => {
-    ambientAudio.setVolume(settings.volume);
-  }, [settings.volume]);
-
-  // Cleanup audio on unmount
-  useEffect(() => {
-    return () => {
-      ambientAudio.pause();
-    };
-  }, []);
-
-  // Sync fullscreen state with browser
-  useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
-
-  // Auto-hide HUD after 5.5s of inactivity when drawer is closed
-  const scheduleHudHide = useCallback(() => {
-    if (hudHideTimerRef.current) {
-      window.clearTimeout(hudHideTimerRef.current);
-    }
-    hudHideTimerRef.current = window.setTimeout(() => {
-      setHudVisible(false);
-    }, 5500);
-  }, []);
-
-  const revealHud = useCallback(() => {
-    setHudVisible(true);
-    scheduleHudHide();
-  }, [scheduleHudHide]);
-
-  useEffect(() => {
-    if (drawerOpen) {
-      if (hudHideTimerRef.current) {
-        window.clearTimeout(hudHideTimerRef.current);
-      }
-      return;
-    }
-    if (hudVisible) {
-      scheduleHudHide();
-    }
-    return () => {
-      if (hudHideTimerRef.current) {
-        window.clearTimeout(hudHideTimerRef.current);
-      }
-    };
-  }, [drawerOpen, hudVisible, scheduleHudHide]);
-
-  // Slideshow interval timer (only in art mode)
-  useEffect(() => {
-    const mins = settings.display.slideshowMinutes;
-    if (
-      settings.projectionMode !== 'art' ||
-      mins <= 0 ||
-      blackoutActive ||
-      allArtworks.length < 2
-    ) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      setSettings((prev) => {
-        const idx = allArtworks.findIndex((a) => a.id === prev.activeArtworkId);
-        const nextIdx = (idx + 1) % allArtworks.length;
-        return { ...prev, activeArtworkId: allArtworks[nextIdx].id };
-      });
-    }, mins * 60 * 1000);
-    return () => window.clearInterval(id);
-  }, [settings.projectionMode, settings.display.slideshowMinutes, blackoutActive, allArtworks]);
-
-  // Sleep Timer countdown & 30-second smooth fade-out
-  useEffect(() => {
-    if (!timer.active || !timer.endsAt) {
-      setSleepFadeLevel(0);
-      ambientAudio.setFadeMultiplier(1);
-      return;
-    }
-
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((timer.endsAt! - Date.now()) / 1000));
-      setTimer((prev) => ({ ...prev, remainingSeconds: remaining }));
-
-      if (timer.fadeAudioAndVideo && remaining <= 30 && remaining > 0) {
-        const progress = 1 - remaining / 30;
-        setSleepFadeLevel(Math.min(10, Math.max(1, Math.round(progress * 10))));
-        ambientAudio.setFadeMultiplier(Math.max(0, remaining / 30));
-      } else if (remaining > 30) {
-        setSleepFadeLevel(0);
-        ambientAudio.setFadeMultiplier(1);
-      }
-
-      if (remaining <= 0) {
-        ambientAudio.pause();
-        setIsPlayingMusic(false);
-        setDrawerOpen(false);
-        setBlackoutActive(true);
-        setSleepFadeLevel(0);
-        ambientAudio.setFadeMultiplier(1);
-        setTimer((prev) => ({
-          ...prev,
-          active: false,
-          endsAt: null,
-          remainingSeconds: 0,
-        }));
-      }
-    };
-
-    tick();
-    const interval = window.setInterval(tick, 1000);
-    return () => window.clearInterval(interval);
-  }, [timer.active, timer.endsAt, timer.fadeAudioAndVideo]);
-
-  const handleStepArtwork = useCallback(
-    (delta: number) => {
-      setSettings((prev) => {
-        const idx = allArtworks.findIndex((a) => a.id === prev.activeArtworkId);
-        const nextIdx = (idx + delta + allArtworks.length) % allArtworks.length;
-        return {
-          ...prev,
-          projectionMode: 'art',
-          activeArtworkId: allArtworks[nextIdx].id,
-        };
-      });
-      revealHud();
-    },
-    [allArtworks, revealHud]
-  );
-
-  const handleTogglePlayMusic = useCallback(() => {
-    if (isPlayingMusic) {
-      ambientAudio.pause();
-      setIsPlayingMusic(false);
-    } else {
-      ambientAudio.play(activeTrack, settings.volume);
-      setIsPlayingMusic(true);
-    }
-  }, [isPlayingMusic, activeTrack, settings.volume]);
-
-  const handleSelectTrack = useCallback(
-    (trackId: string) => {
-      const found = allTracks.find((t) => t.id === trackId);
-      if (!found) return;
-      if (trackId === settings.activeTrackId && isPlayingMusic) {
-        ambientAudio.pause();
-        setIsPlayingMusic(false);
-        return;
-      }
-      setSettings((prev) => ({ ...prev, activeTrackId: trackId }));
-      ambientAudio.play(found, settings.volume);
-      setIsPlayingMusic(true);
-    },
-    [allTracks, settings.activeTrackId, settings.volume, isPlayingMusic]
-  );
-
-  const handlePlayReefAudio = useCallback(() => {
-    const reefTrack = AMBIENT_TRACKS.find((t) => t.presetId === 'coral-reef');
-    if (!reefTrack) return;
-    setSettings((prev) => ({ ...prev, activeTrackId: reefTrack.id }));
-    ambientAudio.play(reefTrack, settings.volume);
-    setIsPlayingMusic(true);
-  }, [settings.volume]);
-
-  const handlePlayZenAudio = useCallback(() => {
-    const zenTrack = AMBIENT_TRACKS.find((t) => t.presetId === 'zen-chimes');
-    if (!zenTrack) return;
-    setSettings((prev) => ({ ...prev, activeTrackId: zenTrack.id }));
-    ambientAudio.play(zenTrack, settings.volume);
-    setIsPlayingMusic(true);
-  }, [settings.volume]);
-
-  const handleTriggerDog = useCallback((mode: 'scare' | 'eat') => {
-    dogTriggerSeqRef.current += 1;
-    setDogTrigger({ id: dogTriggerSeqRef.current, mode });
-  }, []);
-
-  const handleToggleFullscreen = useCallback(async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
-      }
-    } catch {
-      // Fullscreen may be restricted in embedded previews
-    }
-  }, []);
-
-  // Keyboard & Android TV D-pad navigation
+  // Desktop keyboard navigation convenience
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -345,588 +660,268 @@ export default function App() {
       ) {
         return;
       }
-
-      if (blackoutActive) {
-        setBlackoutActive(false);
-        revealHud();
-        return;
-      }
-
-      if (e.key === 'ArrowRight') {
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
-        handleStepArtwork(1);
+        dispatchRemoteAction({ type: 'NAV_DIR', direction: 'up' });
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        dispatchRemoteAction({ type: 'NAV_DIR', direction: 'down' });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handleStepArtwork(-1);
-      } else if (e.key === 'a' || e.key === 'A') {
+        dispatchRemoteAction({ type: 'NAV_DIR', direction: 'left' });
+      } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setSettings((prev) => ({
-          ...prev,
-          projectionMode:
-            prev.projectionMode === 'art'
-              ? 'aquarium'
-              : prev.projectionMode === 'aquarium'
-                ? 'koi'
-                : 'art',
-        }));
-        revealHud();
-      } else if (e.key === 'd' || e.key === 'D') {
-        e.preventDefault();
-        handleTriggerDog(settings.dog.actionMode === 'eat' ? 'eat' : 'scare');
-      } else if (e.key === ' ') {
-        e.preventDefault();
-        handleTogglePlayMusic();
-        revealHud();
-      } else if (e.key === 'f' || e.key === 'F') {
-        e.preventDefault();
-        void handleToggleFullscreen();
-      } else if (e.key === 'c' || e.key === 'C') {
-        e.preventDefault();
-        setSettings((prev) => ({
-          ...prev,
-          clock: { ...prev.clock, enabled: !prev.clock.enabled },
-        }));
-        revealHud();
-      } else if (e.key === 'm' || e.key === 'M') {
-        e.preventDefault();
-        setDrawerOpen((prev) => !prev);
-      } else if (e.key === 'Escape') {
-        setDrawerOpen(false);
+        dispatchRemoteAction({ type: 'NAV_DIR', direction: 'right' });
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    blackoutActive,
-    handleStepArtwork,
-    handleTogglePlayMusic,
-    handleToggleFullscreen,
-    handleTriggerDog,
-    settings.dog.actionMode,
-    revealHud,
-  ]);
+  }, [dispatchRemoteAction]);
 
-  const handleOpenTab = (tab: DrawerTab) => {
-    if (tab === 'aquarium' && settings.projectionMode === 'art') {
-      setSettings((prev) => ({ ...prev, projectionMode: 'aquarium' }));
-    }
-    if (drawerOpen && activeTab === tab) {
-      setDrawerOpen(false);
-    } else {
-      setActiveTab(tab);
-      setDrawerOpen(true);
-    }
-  };
+  const activeDeviceName = connection.device?.name ?? 'Chưa chọn máy chiếu';
+  const connectionLabel =
+    connection.status === 'connected'
+      ? connection.mode === 'native-hid'
+        ? 'Bluetooth HID (APK)'
+        : connection.mode === 'real-ble'
+          ? 'Bluetooth BLE thật'
+          : connection.mode === 'real-serial'
+            ? 'Bluetooth Serial thật'
+            : connection.mode === 'wifi-pair'
+              ? 'Ghép đôi không dây'
+              : 'Mô phỏng Bluetooth'
+      : 'Chưa kết nối';
 
-  const handleCanvasTap = () => {
-    if (drawerOpen) {
-      setDrawerOpen(false);
-      revealHud();
-      return;
-    }
-    if (hudVisible) {
-      setHudVisible(false);
-    } else {
-      revealHud();
-    }
-  };
-
-  const handleAddArtwork = async (art: Artwork) => {
-    await saveCustomArtwork(art);
-    setCustomArtworks((prev) => [art, ...prev.filter((item) => item.id !== art.id)]);
-  };
-
-  const handleDeleteArtwork = async (id: string) => {
-    await deleteCustomArtwork(id);
-    setCustomArtworks((prev) => prev.filter((a) => a.id !== id));
-    if (settings.activeArtworkId === id) {
-      setSettings((prev) => ({ ...prev, activeArtworkId: CURATED_ARTWORKS[0].id }));
-    }
-  };
-
-  const handleUploadAudio = (file: File) => {
-    const objectUrl = URL.createObjectURL(file);
-    const title = file.name.replace(/\.[^.]+$/, '');
-    const newTrack: AudioTrack = {
-      id: `custom-audio-${Date.now()}`,
-      title: title || 'Bản nhạc cá nhân',
-      subtitle: 'Tệp âm thanh từ thiết bị',
-      kind: 'custom',
-      customUrl: objectUrl,
-    };
-    setCustomTracks((prev) => [newTrack, ...prev]);
-    setSettings((prev) => ({ ...prev, activeTrackId: newTrack.id }));
-    ambientAudio.play(newTrack, settings.volume);
-    setIsPlayingMusic(true);
-  };
-
-  const handleDeleteTrack = (trackId: string) => {
-    const found = customTracks.find((t) => t.id === trackId);
-    if (found?.customUrl) {
-      URL.revokeObjectURL(found.customUrl);
-    }
-    setCustomTracks((prev) => prev.filter((t) => t.id !== trackId));
-    if (settings.activeTrackId === trackId) {
-      ambientAudio.pause();
-      setIsPlayingMusic(false);
-      setSettings((prev) => ({ ...prev, activeTrackId: AMBIENT_TRACKS[0].id }));
-    }
-  };
-
-  const handleStartMinutes = (minutes: number) => {
-    const totalSeconds = minutes * 60;
-    setTimer((prev) => ({
-      ...prev,
-      active: true,
-      totalSeconds,
-      remainingSeconds: totalSeconds,
-      endsAt: Date.now() + totalSeconds * 1000,
-    }));
-  };
-
-  const handleStartUntilTime = (timeHHMM: string) => {
-    const [hStr, mStr] = timeHHMM.split(':');
-    const hours = parseInt(hStr, 10);
-    const mins = parseInt(mStr, 10);
-    if (!Number.isFinite(hours) || !Number.isFinite(mins)) return;
-    const now = new Date();
-    const target = new Date();
-    target.setHours(hours, mins, 0, 0);
-    if (target.getTime() <= now.getTime()) {
-      target.setDate(target.getDate() + 1);
-    }
-    const diffSec = Math.max(60, Math.round((target.getTime() - now.getTime()) / 1000));
-    setTimer((prev) => ({
-      ...prev,
-      active: true,
-      totalSeconds: diffSec,
-      remainingSeconds: diffSec,
-      endsAt: target.getTime(),
-    }));
-  };
-
-  const handleCancelTimer = () => {
-    setTimer((prev) => ({
-      ...prev,
-      active: false,
-      endsAt: null,
-      remainingSeconds: 0,
-    }));
-    setSleepFadeLevel(0);
-    ambientAudio.setFadeMultiplier(1);
-  };
-
-  const handleBlackoutNow = () => {
-    ambientAudio.pause();
-    setIsPlayingMusic(false);
-    setDrawerOpen(false);
-    setBlackoutActive(true);
-  };
-
-  const handleDisplayChange = (patch: Partial<DisplayConfig>) => {
-    setSettings((prev) => ({
-      ...prev,
-      display: { ...prev.display, ...patch },
-    }));
-  };
-
-  const handleAquariumChange = (patch: Partial<AquariumConfig>) => {
-    setSettings((prev) => ({
-      ...prev,
-      aquarium: { ...prev.aquarium, ...patch },
-    }));
-  };
-
-  const handleKoiChange = (patch: Partial<KoiPondConfig>) => {
-    setSettings((prev) => ({
-      ...prev,
-      koi: { ...prev.koi, ...patch },
-    }));
-  };
-
-  const handleDogChange = (patch: Partial<DogConfig>) => {
-    setSettings((prev) => ({
-      ...prev,
-      dog: { ...prev.dog, ...patch },
-    }));
-  };
-
-  const handleSetProjectionMode = (mode: ProjectionMode) => {
-    setSettings((prev) => ({ ...prev, projectionMode: mode }));
-  };
-
-  const handleClockChange = (patch: Partial<ClockConfig>) => {
-    setSettings((prev) => ({
-      ...prev,
-      clock: { ...prev.clock, ...patch },
-    }));
-  };
-
-  const showFloatingChrome = hudVisible && !drawerOpen && !blackoutActive;
-  const isAquarium = settings.projectionMode === 'aquarium';
-  const isKoi = settings.projectionMode === 'koi';
-  const isWaterScene = isAquarium || isKoi;
-  const activeTapMode: AquariumTapMode = isKoi
-    ? (settings.koi.tapMode ?? 'smart')
-    : (settings.aquarium.tapMode ?? 'smart');
-
-  const handleCycleTapMode = () => {
-    const order: AquariumTapMode[] = ['smart', 'feed', 'poke', 'dog'];
-    const next = order[(order.indexOf(activeTapMode) + 1) % order.length];
-    if (isKoi) handleKoiChange({ tapMode: next });
-    else handleAquariumChange({ tapMode: next });
-    revealHud();
-  };
+  if (receiverMode) {
+    return <ProjectorReceiverView onExit={() => setReceiverMode(false)} />;
+  }
 
   return (
-    <main
-      onMouseMove={() => {
-        if (!drawerOpen && !blackoutActive) revealHud();
-      }}
-      className="relative h-dvh w-screen overflow-hidden bg-[#0C0B0A] text-[#F4EFE6]"
-    >
-      {/* Full-Viewport Wall Art / 3D Aquarium / 3D Zen Koi Pond Canvas */}
-      <WallCanvas
-        projectionMode={settings.projectionMode}
-        artwork={activeArtwork}
-        aquarium={settings.aquarium}
-        koi={settings.koi}
-        dog={settings.dog}
-        dogTrigger={dogTrigger}
-        feedCounter={feedCounter}
-        display={settings.display}
-        clock={settings.clock}
-        sleepFadeLevel={sleepFadeLevel}
-        drawerOpen={drawerOpen}
-        onCanvasTap={handleCanvasTap}
-        onDogCatch={() => setDogCatchCount((c) => c + 1)}
-      />
+    <div className="min-h-dvh w-full bg-[#0B0C0E] text-[#F3F4F6] flex flex-col">
+      {/* Top Bar: Clean 3-Zone Contract on Desktop, Compact 52px App Bar on Mobile */}
+      <header className="sticky top-0 z-30 h-[52px] lg:h-[64px] bg-[#0B0C0E]/92 backdrop-blur-md border-b border-white/[0.08]">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <span className="text-base sm:text-lg font-bold tracking-tight text-[#F3F4F6] whitespace-nowrap shrink-0">
+            Chiếu Việt
+          </span>
 
-      {/* Offline status notification */}
-      <OfflineIndicator />
+          {/* Zone 2: Clean Desktop Navigation Links (4 single-line items) */}
+          <nav
+            aria-label="Điều hướng chính"
+            className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#9CA3AF]"
+          >
+            {NAV_TABS.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    active
+                      ? 'text-[#F3F4F6] border-[#F59E0B]'
+                      : 'border-transparent hover:text-[#F3F4F6]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
 
-      {/* Top Subtle Floating Bar (3-zone layout, clean unboxed metadata) */}
-      <header
-        className={`fixed top-0 inset-x-0 z-30 px-4 sm:px-8 py-3.5 sm:py-5 bg-gradient-to-b from-[#0C0B0A]/80 via-[#0C0B0A]/35 to-transparent flex items-center justify-between gap-6 transition-opacity duration-300 ${
-          showFloatingChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        {/* Zone 1: Brand wordmark */}
-        <span className="font-serif text-xl sm:text-2xl font-medium tracking-tight text-[#F4EFE6] whitespace-nowrap shrink-0">
-          Họa Bích
-        </span>
-
-        {/* Zone 2: Clean unboxed caption & sleep timer metadata */}
-        <div className="hidden md:flex items-center gap-2.5 text-xs text-[#D6CFC4] min-w-0">
-          {isKoi ? (
-            <>
-              <span className="truncate font-medium text-[#F4EFE6]">Hồ cá Koi 3D</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate text-[#A39B8F]">
-                {POND_THEME_LABELS[settings.koi.pondTheme]}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="text-[#A39B8F] tabular-nums whitespace-nowrap">
-                {settings.koi.varieties.length} giống Koi
-              </span>
-            </>
-          ) : isAquarium ? (
-            <>
-              <span className="truncate font-medium text-[#F4EFE6]">Hồ cá thủy sinh 3D</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate text-[#A39B8F]">
-                {WATER_THEME_LABELS[settings.aquarium.waterTheme]}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="text-[#A39B8F] tabular-nums whitespace-nowrap">
-                {settings.aquarium.species.length} loài cá
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="truncate font-medium text-[#F4EFE6]">{activeArtwork.title}</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate text-[#A39B8F]">{activeArtwork.artist}</span>
-            </>
-          )}
-          {isWaterScene && dogCatchCount > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-[#C89B63] tabular-nums whitespace-nowrap">
-                Cún đớp {dogCatchCount} cá
-              </span>
-            </>
-          )}
-          {timer.active && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono text-[#C89B63] tabular-nums whitespace-nowrap">
-                Tắt sau {formatShortCountdown(timer.remainingSeconds)}
-              </span>
-            </>
-          )}
-        </div>
-
-        {/* Zone 3: Primary projection action + compact Android install when promptable */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <PWAInstallButton compact />
+          {/* Zone 3: Single Primary Bluetooth Connection Action */}
           <button
             type="button"
-            onClick={() => void handleToggleFullscreen()}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#161412]/92 border border-[#F4EFE6]/16 px-4 py-2 text-xs font-medium text-[#F4EFE6] hover:bg-[#221F1B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setActiveTab('bluetooth')}
+            className="min-h-[40px] px-3.5 rounded-xl bg-[#191B20] border border-white/[0.1] hover:border-[#F59E0B]/55 text-xs font-medium text-[#F3F4F6] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer max-w-[190px] sm:max-w-none"
           >
-            {isFullscreen ? (
-              <>
-                <Minimize2 className="w-4 h-4 text-[#C89B63] shrink-0" />
-                <span>Thu nhỏ</span>
-              </>
+            {connection.status === 'connected' ? (
+              <BluetoothConnected className="w-4 h-4 text-[#F59E0B] shrink-0" />
             ) : (
-              <>
-                <Maximize2 className="w-4 h-4 text-[#C89B63] shrink-0" />
-                <span className="hidden sm:inline">Chiếu toàn màn hình</span>
-                <span className="sm:hidden">Toàn màn hình</span>
-              </>
+              <Bluetooth className="w-4 h-4 text-[#9CA3AF] shrink-0" />
             )}
+            <span className="truncate">
+              {connection.status === 'connected' ? activeDeviceName : 'Kết nối Bluetooth'}
+            </span>
           </button>
         </div>
       </header>
 
-      {/* Bottom Ergonomic Floating Control Dock */}
-      <nav
-        aria-label="Thanh điều khiển trình chiếu"
-        className={`fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-20px)] transition-all duration-300 ${
-          showFloatingChrome
-            ? 'opacity-100 translate-y-0 pointer-events-auto'
-            : 'opacity-0 translate-y-4 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-center gap-1 sm:gap-1.5 rounded-2xl bg-[#141210]/94 border border-[#F4EFE6]/14 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
-          {/* Quick Prev / Next Artwork OR Water Scene Controls (Koi/Tank toggle + Dog Scare/Eat + Tap Mode + Feed) */}
-          {isWaterScene ? (
-            <div className="flex items-center gap-1 pr-1.5 mr-1 border-r border-[#F4EFE6]/10">
-              <button
-                type="button"
-                onClick={() => {
-                  handleSetProjectionMode(isKoi ? 'aquarium' : 'koi');
-                  revealHud();
-                }}
-                aria-label={isKoi ? 'Đổi sang hồ cá thủy sinh 3D' : 'Đổi sang hồ cá Koi 3D'}
-                title={isKoi ? 'Đổi sang hồ cá thủy sinh 3D' : 'Đổi sang hồ cá Koi 3D'}
-                className="min-h-[44px] px-2.5 rounded-xl bg-[#24201B] border border-[#F4EFE6]/10 text-xs font-medium text-[#F4EFE6] hover:border-[#C89B63]/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {isKoi ? 'Hồ thủy sinh' : 'Hồ Koi'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleTriggerDog('scare');
-                  revealHud();
-                }}
-                aria-label="Cún lặn bơi dọa cá"
-                title="Cún lặn bơi dọa cá"
-                className="min-h-[44px] px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Dog className="w-4 h-4 text-[#C89B63] shrink-0" />
-                <span className="hidden lg:inline">Dọa cá</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleTriggerDog('eat');
-                  revealHud();
-                }}
-                aria-label="Cún lặn bơi ăn cá"
-                title="Cún lặn bơi ăn cá"
-                className="hidden sm:flex min-h-[44px] px-2.5 rounded-xl items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Dog className="w-4 h-4 text-[#E68A45] shrink-0" />
-                <span className="hidden lg:inline">Ăn cá</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCycleTapMode}
-                aria-label="Đổi chế độ chạm màn hình hồ cá"
-                title="Đổi chế độ chạm: Thông minh / Thả mồi / Chọc cá / Gọi cún"
-                className="hidden md:flex min-h-[44px] px-2.5 rounded-xl items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Hand className="w-4 h-4 text-[#C89B63] shrink-0" />
-                <span className="hidden xl:inline">{TAP_MODE_SHORT_LABELS[activeTapMode]}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFeedCounter((c) => c + 1);
-                  revealHud();
-                }}
-                aria-label="Thả thức ăn cho cá"
-                title="Thả thức ăn cho cá"
-                className="min-h-[44px] px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4 text-[#C89B63] shrink-0" />
-                <span className="hidden sm:inline">Cho ăn</span>
-              </button>
-            </div>
-          ) : (
-            <div className="hidden sm:flex items-center gap-0.5 pr-1.5 mr-1 border-r border-[#F4EFE6]/10">
-              <button
-                type="button"
-                onClick={() => handleStepArtwork(-1)}
-                aria-label="Tranh trước"
-                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleStepArtwork(1)}
-                aria-label="Tranh tiếp theo"
-                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8 transition-colors cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {/* Quick Play/Pause Ambient Audio */}
+      {/* Main Content Container: Mobile-first single-column -> 12-column Desktop Studio */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-24 lg:py-6">
+        {/* Mobile Collapsible Live Screen Preview Strip */}
+        <div className="lg:hidden mb-4">
           <button
             type="button"
-            onClick={handleTogglePlayMusic}
-            aria-label={isPlayingMusic ? 'Tạm dừng nhạc nền' : 'Phát nhạc nền'}
-            className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-              isPlayingMusic
-                ? 'bg-[#C89B63] text-[#0C0B0A]'
-                : 'text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8'
-            }`}
+            onClick={() => setMobilePreviewOpen((o) => !o)}
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#15171A] border border-white/[0.08] flex items-center justify-between gap-3 text-left cursor-pointer"
           >
-            {isPlayingMusic ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#F3F4F6] truncate">
+                {activeDeviceName}
+              </div>
+              <div className="text-[11px] text-[#9CA3AF] truncate">
+                {connectionLabel} · {projector.power ? 'Đang bật' : 'Đang tắt'} · Loa{' '}
+                {projector.muted ? 'Tắt' : `${projector.volume}%`} · Sáng {projector.brightness}%
+              </div>
+            </div>
+            <span className="text-xs font-medium text-[#F59E0B] flex items-center gap-1 shrink-0 whitespace-nowrap">
+              <span>{mobilePreviewOpen ? 'Ẩn màn chiếu' : 'Xem màn chiếu'}</span>
+              {mobilePreviewOpen ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </span>
           </button>
 
-          <span className="h-6 w-px bg-[#F4EFE6]/10 mx-0.5" aria-hidden="true" />
+          {mobilePreviewOpen && (
+            <div className="mt-3">
+              <ProjectorPreview
+                state={projector}
+                deviceName={activeDeviceName}
+                connectionLabel={connectionLabel}
+                compact
+              />
+            </div>
+          )}
+        </div>
 
-          {/* 6 Studio Drawer Triggers */}
-          {(
-            [
-              { id: 'gallery', label: 'Tranh', icon: Images },
-              { id: 'aquarium', label: 'Hồ cá', icon: Fish },
-              { id: 'display', label: 'Khung', icon: Frame },
-              { id: 'clock', label: 'Đồng hồ', icon: Clock },
-              { id: 'music', label: 'Nhạc', icon: Music },
-              { id: 'timer', label: 'Hẹn giờ', icon: Moon },
-            ] as { id: DrawerTab; label: string; icon: React.ComponentType<{ className?: string }> }[]
-          ).map((item) => {
-            const Icon = item.icon;
-            const highlight =
-              (item.id === 'aquarium' && isWaterScene) ||
-              (item.id === 'gallery' && !isWaterScene) ||
-              (item.id === 'timer' && timer.active) ||
-              (item.id === 'music' && isPlayingMusic);
+        {/* Desktop 12-Col Layout & Mobile Tabbed Views */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+          {/* Left Column: Always visible on Desktop, shown on 'remote' tab on Mobile */}
+          <div
+            className={`lg:col-span-5 xl:col-span-4 lg:sticky lg:top-[84px] ${
+              activeTab === 'remote' ? 'block' : 'hidden lg:block'
+            }`}
+          >
+            <RemotePad
+              state={projector}
+              onAction={(action, src) => dispatchRemoteAction(action, src ?? 'button')}
+              isListening={voice.isListening}
+              isProcessing={voice.isProcessing}
+              audioLevel={voice.audioLevel}
+              interimTranscript={voice.interimTranscript}
+              onToggleVoice={handleToggleCommandVoice}
+              onOpenKeyboard={() => setActiveTab('keyboard')}
+            />
+          </div>
+
+          {/* Right Column: Live Projection Screen (Desktop) + Active Feature Panel */}
+          <div className="lg:col-span-7 xl:col-span-8 flex flex-col gap-5">
+            {/* Full-Size Live Projection Preview on Desktop */}
+            <div className="hidden lg:block">
+              <ProjectorPreview
+                state={projector}
+                deviceName={activeDeviceName}
+                connectionLabel={connectionLabel}
+              />
+            </div>
+
+            {activeTab === 'remote' && (
+              <VoicePanel
+                browserSpeechSupported={voice.browserSpeechSupported}
+                engine={voice.engine}
+                onChangeEngine={voice.setEngine}
+                isListening={voice.isListening}
+                isProcessing={voice.isProcessing}
+                continuousMode={voice.continuousMode}
+                onToggleContinuous={() => voice.setContinuousMode((c) => !c)}
+                voiceFeedbackEnabled={voiceFeedbackEnabled}
+                onToggleVoiceFeedback={() => setVoiceFeedbackEnabled((v) => !v)}
+                interimTranscript={voice.interimTranscript}
+                lastResult={voice.lastResult}
+                errorMessage={voice.errorMessage}
+                onToggleVoice={handleToggleCommandVoice}
+                onSubmitTextCommand={voice.submitTextCommand}
+              />
+            )}
+
+            {activeTab === 'keyboard' && (
+              <VirtualKeyboard
+                onAction={(action, src) => dispatchRemoteAction(action, src ?? 'keyboard')}
+                onBeforeStartDictation={() => {
+                  if (voice.isListening) {
+                    voice.stopListening();
+                  }
+                }}
+                stopSignal={dictationStopSignal}
+              />
+            )}
+
+            {activeTab === 'optics' && (
+              <OpticsPanel
+                state={projector}
+                onAction={(action) => dispatchRemoteAction(action, 'button')}
+              />
+            )}
+
+            {activeTab === 'sources' && (
+              <SourcesAppsPanel
+                state={projector}
+                onAction={(action, src) => dispatchRemoteAction(action, src ?? 'button')}
+              />
+            )}
+
+            {activeTab === 'bluetooth' && (
+              <BluetoothPanel
+                connection={connection}
+                savedDevices={savedDevices}
+                commandLog={commandLog}
+                isNativeApk={isNativeApk}
+                nativeDevices={nativeDevices}
+                isNativeScanning={isNativeScanning}
+                onScanNativeHid={handleScanNativeHid}
+                onRefreshNativeBonded={handleRefreshNativeBonded}
+                onConnectNativeHid={handleConnectNativeHid}
+                onMakePhoneDiscoverable={() => makeNativePhoneDiscoverable(120)}
+                onOpenNativeBluetoothSettings={openNativeBluetoothSettings}
+                onScanRealBluetooth={(namePrefix) => void handleScanRealBluetooth(namePrefix)}
+                onConnectSerialSpp={() => void handleConnectSerialSpp()}
+                onJoinPairingCode={handleJoinPairingCode}
+                onOpenReceiverMode={() => setReceiverMode(true)}
+                onSelectSavedDevice={handleSelectSavedDevice}
+                onDisconnect={handleDisconnect}
+                onChangeProtocol={handleChangeProtocol}
+                onChangePayloadFormat={handleChangePayloadFormat}
+                onChangeCustomUuids={handleChangeCustomUuids}
+                onSelectWriteChar={handleSelectWriteChar}
+                onSendRawTest={handleSendRawTest}
+                onClearLog={() => setCommandLog([])}
+              />
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* Mobile Fixed Bottom Tab Bar (Thumb-Zone Anchor, 60px + safe-area) */}
+      <nav
+        aria-label="Thanh điều hướng di động"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0D0E11]/95 backdrop-blur-md border-t border-white/[0.08] pb-safe"
+      >
+        <div className="grid grid-cols-5 items-center h-[60px]">
+          {NAV_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
             return (
               <button
-                key={item.id}
+                key={tab.id}
                 type="button"
-                aria-label={item.label}
-                title={item.label}
-                onClick={() => handleOpenTab(item.id)}
-                className={`min-w-[44px] min-h-[44px] px-2 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  highlight
-                    ? 'text-[#C89B63] hover:bg-[#F4EFE6]/8'
-                    : 'text-[#D6CFC4] hover:text-[#F4EFE6] hover:bg-[#F4EFE6]/8'
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer px-0.5 ${
+                  active ? 'text-[#F59E0B]' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="hidden md:inline">{item.label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">
+                  {tab.shortLabel}
+                </span>
               </button>
             );
           })}
         </div>
       </nav>
-
-      {/* Discreet Corner Control Trigger when HUD auto-hides in Water Scenes so glass/water stays 100% interactive */}
-      {isWaterScene && !showFloatingChrome && !drawerOpen && !blackoutActive && (
-        <button
-          type="button"
-          onClick={revealHud}
-          aria-label="Hiện thanh điều khiển"
-          title="Hiện thanh điều khiển"
-          className="fixed bottom-5 right-5 z-30 min-w-[44px] min-h-[44px] rounded-xl bg-[#141210]/55 hover:bg-[#141210]/92 border border-[#F4EFE6]/18 text-[#F4EFE6]/80 hover:text-[#F4EFE6] flex items-center justify-center shadow-lg transition-colors cursor-pointer"
-        >
-          <SlidersHorizontal className="w-4 h-4" />
-        </button>
-      )}
-
-      {/* Studio Control Drawer */}
-      <StudioDrawer
-        open={drawerOpen}
-        activeTab={activeTab}
-        onChangeTab={setActiveTab}
-        onClose={() => {
-          setDrawerOpen(false);
-          revealHud();
-        }}
-        projectionMode={settings.projectionMode}
-        onSetProjectionMode={handleSetProjectionMode}
-        artworks={allArtworks}
-        activeArtworkId={activeArtwork.id}
-        onSelectArtwork={(id) =>
-          setSettings((prev) => ({
-            ...prev,
-            projectionMode: 'art',
-            activeArtworkId: id,
-          }))
-        }
-        onAddArtwork={handleAddArtwork}
-        onDeleteArtwork={handleDeleteArtwork}
-        aquarium={settings.aquarium}
-        onAquariumChange={handleAquariumChange}
-        koi={settings.koi}
-        onKoiChange={handleKoiChange}
-        dog={settings.dog}
-        dogCatchCount={dogCatchCount}
-        onDogChange={handleDogChange}
-        onTriggerDog={handleTriggerDog}
-        onFeedFish={() => setFeedCounter((c) => c + 1)}
-        onPlayReefAudio={handlePlayReefAudio}
-        onPlayZenAudio={handlePlayZenAudio}
-        display={settings.display}
-        onDisplayChange={handleDisplayChange}
-        clock={settings.clock}
-        onClockChange={handleClockChange}
-        tracks={allTracks}
-        activeTrackId={activeTrack.id}
-        isPlayingMusic={isPlayingMusic}
-        volume={settings.volume}
-        onSelectTrack={handleSelectTrack}
-        onTogglePlayMusic={handleTogglePlayMusic}
-        onVolumeChange={(vol) => setSettings((prev) => ({ ...prev, volume: vol }))}
-        onUploadAudio={handleUploadAudio}
-        onDeleteTrack={handleDeleteTrack}
-        timer={timer}
-        keepAwake={settings.keepAwake}
-        wakeLockSupported={wakeLockSupported}
-        onStartMinutes={handleStartMinutes}
-        onStartUntilTime={handleStartUntilTime}
-        onCancelTimer={handleCancelTimer}
-        onToggleFade={() =>
-          setTimer((prev) => ({
-            ...prev,
-            fadeAudioAndVideo: !prev.fadeAudioAndVideo,
-          }))
-        }
-        onToggleKeepAwake={() =>
-          setSettings((prev) => ({ ...prev, keepAwake: !prev.keepAwake }))
-        }
-        onBlackoutNow={handleBlackoutNow}
-      />
-
-      {/* True Blackout Projector Sleep Overlay */}
-      <BlackoutOverlay
-        active={blackoutActive}
-        onWake={() => {
-          setBlackoutActive(false);
-          revealHud();
-        }}
-      />
-    </main>
+    </div>
   );
 }

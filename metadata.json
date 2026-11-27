@@ -1,7 +1,7 @@
 {
   "name": "Họa Bích — Tranh Máy Chiếu",
   "description": "Biến máy chiếu thành khung tranh nghệ thuật treo tường với đồng hồ tối giản, thư viện ảnh, nhạc nền thư giãn và chế độ tự động tắt.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]

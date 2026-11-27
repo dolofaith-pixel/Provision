@@ -9,12 +9,12 @@ export default defineConfig(() => {
   const isHmrDisabled = process.env.DISABLE_HMR === 'true';
   const pwaManifest = {
     id: '/',
-    name: 'Họa Bích — Tranh Máy Chiếu',
-    short_name: 'Họa Bích',
+    name: 'Chiếu Việt — Điều Khiển Máy Chiếu Bluetooth',
+    short_name: 'Chiếu Việt',
     description:
-      'Biến máy chiếu thành khung tranh nghệ thuật treo tường với đồng hồ, thư viện ảnh, nhạc nền và hẹn giờ tắt.',
-    theme_color: '#0C0B0A',
-    background_color: '#0C0B0A',
+      'Điều khiển máy chiếu qua Bluetooth ngay trên điện thoại với bàn rê cảm ứng, cân chỉnh quang học và ra lệnh giọng nói bằng tiếng Việt.',
+    theme_color: '#0B0C0E',
+    background_color: '#0B0C0E',
     display: 'standalone' as const,
     orientation: 'any' as const,
     start_url: '/',
